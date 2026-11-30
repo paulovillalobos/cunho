@@ -1,0 +1,6 @@
+{
+  "no-new-privileges": true,
+  "live-restore": true,
+  "icc": false,
+  "log-driver": "journald"
+}

@@ -21,7 +21,7 @@ from fastapi.responses import HTMLResponse, Response
 
 from cunho.keyring import same
 from cunho_demo.client import Cunho, CunhoError
-from cunho_demo.offers import COURSE_MDOC, COURSE_SD_JWT, Persona, subject
+from cunho_demo.offers import COURSE_MDOC, COURSE_SD_JWT, STUDENT_CARD, Persona, subject
 from cunho_demo.sessions import Session, Sessions
 from cunho_demo.settings import DemoSettings
 from cunho_demo.texts import LABELS, TEXT, language, shown
@@ -222,6 +222,14 @@ def login_routes(
         if found is None:
             return failure(lang, "error_gone", 410)
         fmt = format_of(issuer, list(found["configuration_ids"]))
+        if STUDENT_CARD in found["configuration_ids"]:
+            # The student card comes from the institution's own system, not from these screens: the login is
+            # declined, so the wallet hears access_denied instead of being left on an error page.
+            try:
+                declined = await issuers[issuer].report_login(login_state, {"denied": True})
+            except CunhoError:
+                return failure(lang, "error_unavailable", 503)
+            return onward(lang, declined["continue"])
         if fmt is None:
             return failure(lang, "error_formats", 400)
         persona = personas[fields["persona"]]
@@ -285,6 +293,10 @@ def login_routes(
                 return onward(lang, result["continue"])
             if fields.get("action") != "issue" or fields.get("persona") not in personas:
                 return failure(lang, "error_request", 400)
+            if STUDENT_CARD in found["configuration_ids"]:
+                # As at the login screen: the student card is not issued here, alone or with something else.
+                declined = await issuers[issuer].report_login(login_state, {"denied": True})
+                return onward(lang, declined["continue"])
             fmt = format_of(issuer, list(found["configuration_ids"]))
             if fmt is None:
                 return failure(lang, "error_formats", 400)

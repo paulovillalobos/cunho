@@ -1,0 +1,16 @@
+# A backup soon after the applied set is written: `till confirm`, `till revoke`, `apply`, `cert load`, `till
+# revoke-again` and `key rotate master` each write it, and a restore must never bring back a till that was revoked, or
+# lose one that was added, because the backup that followed was forgotten. The write starts cunho-backup-soon.service,
+# which queues the backup ten minutes later: the writes of an onboarding (apply, cert load, the tills) make one backup,
+# not one each; a write while that backup runs starts a new wait; and backup.sh starts one more wait when the set
+# changed while it ran. So every write is followed by a backup that read it (at most one every ten minutes). Installed by install.sh, with this node's folder in place
+# of /srv/pilot.
+[Unit]
+Description=A backup to the second host soon after the verifier's applied set is written
+
+[Path]
+PathChanged=/srv/pilot/data/applied.json
+Unit=cunho-backup-soon.service
+
+[Install]
+WantedBy=multi-user.target

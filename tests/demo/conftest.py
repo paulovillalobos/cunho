@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from cunho.app import create_app as cunho_app
 from cunho.service import Issuer
 from cunho_demo.app import create_app
+from cunho_demo.offers import STUDENT_CARD
 from cunho_demo.settings import DemoSettings, IssuerLink
 from tests.engine.conftest import (  # noqa: F401 - the engine's fixtures
     clock,
@@ -31,6 +32,18 @@ from tests.engine.helpers import ADMIN_TOKEN, ISSUER, Pki, Wallet
 from tests.engine.test_course_certificate import COURSE, MDOC, SD_JWT
 from tests.engine.test_mdoc import mdoc_settings
 from tests.engine.test_mdoc_pid import pid_settings
+
+
+@pytest.fixture(autouse=True)
+def own_log() -> Iterator[None]:
+    """Each test starts with a log of its own: a line the verifier said in another test, a moment ago, is written
+    again here, not counted as said again (cunho_verifier.watch.Lines)."""
+    from cunho_verifier.watch import LINES
+
+    LINES.forget()
+    yield
+    LINES.forget()
+
 
 ORIGIN = "https://demo.test"
 TODAY = dt.date(2026, 11, 5)  # the engine tests' clock starts on 2026-11-04
@@ -117,7 +130,10 @@ def make_demo(
         pid = made(**pid_settings(pki, login_url=f"{ORIGIN}/login/pid"))
         course = made(
             **mdoc_settings(
-                pki, metadata_dir=COURSE, published_configurations=(SD_JWT, MDOC), login_url=f"{ORIGIN}/login/course"
+                pki,
+                metadata_dir=COURSE,
+                published_configurations=(SD_JWT, MDOC, STUDENT_CARD),
+                login_url=f"{ORIGIN}/login/course",
             )
         )
         ticker = Ticker()

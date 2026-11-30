@@ -171,6 +171,29 @@ class Fetcher:
     ) -> bytes:
         return self._fetch("POST", url, body, content_type, types, max_bytes, budget)
 
+    def deliver(
+        self, url: str, body: bytes, *, content_type: str, headers: dict[str, str] | None = None, budget: float
+    ) -> None:
+        """POST for a caller that needs to know only that it arrived (an alert to a webhook): the same rules for
+        the address, no redirect and one time budget, but with the caller's own headers (an Authorization, say),
+        and any 2xx answer, of any type, counts as delivered. Nothing of the reply is read or kept. A failure is
+        not remembered against the URL: the caller decides when to try again."""
+        where = target(url)
+        extra = headers or {}
+        if {name.lower() for name in extra} & {
+            "host",
+            "connection",
+            "content-length",
+            "content-type",
+            "accept-encoding",
+        }:
+            raise FetchError("a delivery's own headers may not replace the ones the fetcher sets")
+        try:
+            self._exchange("POST", where, body, content_type, (), 0, budget, extra, True)
+        except FetchError as exc:
+            log.warning("delivery to %s refused: %s", where.host, exc)
+            raise
+
     def _fetch(
         self,
         method: str,
@@ -233,6 +256,8 @@ class Fetcher:
         types: Collection[str],
         max_bytes: int,
         budget: float,
+        extra: dict[str, str] | None = None,
+        delivery: bool = False,
     ) -> bytes:
         if self._allowed is not None and where.host not in self._allowed:
             raise FetchError("the host is not one the operator allows")
@@ -250,7 +275,7 @@ class Fetcher:
         timer.daemon = True
         timer.start()
         try:
-            return self._talk(live, method, where, body, content_type, types, max_bytes, deadline)
+            return self._talk(live, method, where, body, content_type, types, max_bytes, deadline, extra, delivery)
         except FetchError:
             raise
         except (OSError, http.client.HTTPException, ValueError) as exc:
@@ -312,6 +337,8 @@ class Fetcher:
         types: Collection[str],
         max_bytes: int,
         deadline: float,
+        extra: dict[str, str] | None = None,
+        delivery: bool = False,
     ) -> bytes:
         connection: http.client.HTTPConnection
         if where.scheme == "https":
@@ -324,11 +351,16 @@ class Fetcher:
         else:
             connection = http.client.HTTPConnection(where.host, where.port)
         connection.sock = live[0]  # already connected to the address that was checked
-        headers = {"Accept": ", ".join(types), "Accept-Encoding": "identity", "Connection": "close"}
+        headers = {"Accept": ", ".join(types) or "*/*", "Accept-Encoding": "identity", "Connection": "close"}
         if content_type is not None:
             headers["Content-Type"] = content_type
+        headers.update(extra or {})
         connection.request(method, where.path, body=body, headers=headers)
         response = connection.getresponse()
+        if delivery:
+            if not 200 <= response.status < 300:
+                raise FetchError("the server did not accept the delivery; redirects are not followed")
+            return b""
         if response.status != 200:
             raise FetchError("the server answered with a status other than 200; redirects are not followed")
         if response.getheader("Content-Encoding", "identity").strip().lower() != "identity":

@@ -1,0 +1,19 @@
+[Unit]
+# A failure is told to the alert channels by the host itself (cunho-failed@.service), never only in the journal.
+OnFailure=cunho-failed@%n.service
+Description=The verifier's backup to the second host
+
+[Service]
+# Root, because it asks Docker for the counters and the seal and reads the timer key; nothing more than that. The
+# container's folders are read by hostfiles.py as the container's user. No privilege is gained by anything it runs,
+# its /tmp is its own, and /usr, /boot and /etc are read-only to it.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+Type=oneshot
+EnvironmentFile=/etc/cunho/timers.env
+ExecStart=/usr/local/bin/cunho-backup
+TimeoutStartSec=900

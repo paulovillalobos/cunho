@@ -1,0 +1,10 @@
+[Unit]
+Description=Every minute: the operator log's new lines to the second host
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

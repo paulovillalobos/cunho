@@ -1,0 +1,13 @@
+# On the second host, not on the node: what a retention period bounds there, deleted every day (second-retention.sh).
+[Unit]
+# A failure is told to the alert channels by the host itself (cunho-failed@.service), never only in the journal.
+OnFailure=cunho-failed@%n.service
+Description=The second host's daily retention: archives, closed years' log copies, fetch files left behind
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cunho-second-retention /srv/cunho
+TimeoutStartSec=1800
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full

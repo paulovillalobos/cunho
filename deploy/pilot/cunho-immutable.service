@@ -1,0 +1,13 @@
+# On the second host, not on the node: deploy/pilot/cunho-immutable.sh installed as /usr/local/bin/cunho-immutable.
+[Unit]
+# A failure is told to the alert channels by the host itself (cunho-failed@.service), never only in the journal.
+OnFailure=cunho-failed@%n.service
+Description=Make what the node sent to the second host unchangeable (chattr)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/cunho-immutable /srv/cunho
+NoNewPrivileges=yes
+PrivateTmp=yes
+# (Not strict: setting an attribute needs the folder mounted writable.)
+ProtectSystem=full

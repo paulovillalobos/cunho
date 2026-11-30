@@ -87,7 +87,7 @@ services:
       - -c
       - >-
         CUNHO_ADMIN_TOKEN=$$(cat /secrets/pid-admin-token) exec uvicorn --factory cunho.app:create_app
-        --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips '*' --no-access-log
+        --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips '*' --no-access-log --no-server-header
     environment:
       <<: *cunho-env
       CUNHO_ISSUER_URL: https://${ISSUER_HOST:?set ISSUER_HOST}/pid
@@ -109,12 +109,12 @@ services:
       - -c
       - >-
         CUNHO_ADMIN_TOKEN=$$(cat /secrets/course-admin-token) exec uvicorn --factory cunho.app:create_app
-        --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips '*' --no-access-log
+        --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips '*' --no-access-log --no-server-header
     environment:
       <<: *cunho-env
       CUNHO_PROFILE: eaa_provider
       CUNHO_METADATA_DIR: /app/demo/metadata/course
-      CUNHO_PUBLISHED_CONFIGURATIONS: app.foaap.course_certificate_sd_jwt,app.foaap.course_certificate_mdoc
+      CUNHO_PUBLISHED_CONFIGURATIONS: app.foaap.course_certificate_sd_jwt,app.foaap.course_certificate_mdoc,app.foaap.student_card_sd_jwt
       CUNHO_ISSUER_URL: https://${ISSUER_HOST}/course
       CUNHO_SIGNING_KEY: pkcs11:token=cunho-course;object=signing
       CUNHO_MDOC_SIGNING_KEY: pkcs11:token=cunho-course;object=mdoc
@@ -146,6 +146,7 @@ services:
       - --forwarded-allow-ips
       - "*"
       - --no-access-log
+      - --no-server-header
     environment:
       DEMO_PUBLIC_URL: ${DEMO_PUBLIC_URL:-https://${DEMO_HOST}}
       DEMO_PID_ADMIN_URL: http://cunho-pid:8000/pid
@@ -161,6 +162,42 @@ services:
     volumes: [secrets:/secrets:ro]
     depends_on: [cunho-pid, cunho-course]
 
+  # The campus service of the demo: a canteen that asks a wallet for the student card (OpenID4VP 1.0) and reads its
+  # status list from the course provider on the internal network. It makes its own request signing key and
+  # certificate (SAN: VERIFIER_HOST) on first start, under a CA of its own.
+  verifier:
+    <<: *hardened
+    image: cunho-demo:local
+    command:
+      - uvicorn
+      - --factory
+      - cunho_verifier.app:create_app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --proxy-headers
+      - --forwarded-allow-ips
+      - "*"
+      - --no-access-log
+      - --no-server-header
+    environment:
+      VERIFIER_URL: https://${VERIFIER_HOST:?set VERIFIER_HOST}
+      VERIFIER_DATA: /data
+      VERIFIER_ISSUER_ANCHORS: /secrets/pki/issuer-root.pem
+      VERIFIER_STATUS_ROUTES: '{"https://${ISSUER_HOST}/course": "http://cunho-course:8000/course"}'
+      # The demo keeps the request form the wallets it was shown with accept: the host name as who asks, its own
+      # CA in x5c, no trusted_authorities, and the client metadata fields of the drafts before OpenID4VP 1.0. The
+      # verifier's own defaults are the HAIP 1.0 profile.
+      VERIFIER_CLIENT_ID_PREFIX: x509_san_dns
+      VERIFIER_X5C_ROOT: "true"
+      VERIFIER_TRUSTED_AUTHORITIES: "false"
+      VERIFIER_DRAFT_ENC_FIELDS: "true"
+      # The demo's own till page (/, /tx) and its CA: off by default in the verifier, and refused by a pilot.
+      VERIFIER_DEMO_TILL: "true"
+    volumes: [secrets:/secrets:ro, verifier-data:/data]
+    depends_on: [cunho-course]
+
   caddy:
     image: caddy:2.11.9@sha256:0c2243efcf437ab7f7a978f1027fcf0d4f9be8a75df27b1b3fbc5dbe0ffa8cf0
     restart: unless-stopped
@@ -172,6 +209,7 @@ services:
     environment:
       ISSUER_HOST: ${ISSUER_HOST}
       DEMO_HOST: ${DEMO_HOST}
+      VERIFIER_HOST: ${VERIFIER_HOST}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ../demo/metadata/course/type_metadata:/srv/type_metadata:ro
@@ -180,7 +218,7 @@ services:
       - caddy-config:/config
     networks: [internal, edge]
     logging: *logging
-    depends_on: [demo]
+    depends_on: [demo, verifier]
 
 networks:
   internal:
@@ -197,5 +235,6 @@ volumes:
   softhsm: {}
   pid-data: {}
   course-data: {}
+  verifier-data: {}
   caddy-data: {}
   caddy-config: {}

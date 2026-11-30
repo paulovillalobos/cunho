@@ -1,0 +1,16 @@
+[Unit]
+# A failure is told to the alert channels by the host itself (cunho-failed@.service), never only in the journal.
+OnFailure=cunho-failed@%n.service
+Description=No technical log line older than the retention on the pilot node
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/cunho/timers.env
+ExecStart=/usr/local/bin/cunho-log-retention
+TimeoutStartSec=600
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes

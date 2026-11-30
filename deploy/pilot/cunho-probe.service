@@ -1,0 +1,36 @@
+# On the second host, not on the node. The probe runs as an account of its own, cunho-probe, never the receiving
+# one (cunho-recv): it parses what the node answers every minute, and a fault there must not reach the copy of the
+# operator log or the backups. It may write in its own folder only; it reads the dates of what was received in
+# /srv/cunho through the group of that folder, and can change nothing there.
+[Unit]
+Description=The verifier's probe: one round a minute
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=cunho-probe
+Environment=PROBE_DIR=/srv/cunho-probe
+# The probe's code is the verified clone itself (bootstrap.sh checks it out, a release only re-checks it out).
+Environment=PYTHONPATH=/srv/cunho-src/src
+# The host's marks (root's folder, each mark 644: the probe reads them, cannot write them): the login hook's
+# admin-login (the login mark is <PROBE_MARKS_DIR>/admin-login), and log_retention_missing, second_retention_missing
+# and unit_failed, which this host's own scripts leave when they send their line. The probe passes each new one to
+# the node, which signals it to every customer; what it has passed is kept in PROBE_DIR (host-marks-told.json).
+Environment=PROBE_MARKS_DIR=/var/lib/cunho-marks
+# Its Python and packages: the environment probe-env.sh makes from the hash-pinned lock (deploy/requirements.txt),
+# never the distribution's (too old: section 2).
+ExecStart=/opt/cunho-probe-venv/bin/python -m cunho_verifier.probe run
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/srv/cunho-probe
+ReadOnlyPaths=/srv/cunho -/var/lib/cunho-marks
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+
+[Install]
+WantedBy=multi-user.target

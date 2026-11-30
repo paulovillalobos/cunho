@@ -16,6 +16,9 @@ PID_MDOC = "eu.europa.ec.eudi.pid_mdoc"
 COURSE_SD_JWT = "app.foaap.course_certificate_sd_jwt"
 COURSE_MDOC = "app.foaap.course_certificate_mdoc"
 COURSE_NAMESPACE = "app.foaap.course_certificate.1"
+# The student card the course provider also publishes. The institution's own system offers it (the Moodle plugin);
+# the demo's screens do not issue it, and decline a login that asks for it.
+STUDENT_CARD = "app.foaap.student_card_sd_jwt"
 # Said in every demo PID, so nobody can take one for an identity document.
 DEMO_AUTHORITY = "FOAAP demo issuer (not an identity document)"
 CREDENTIALS = ("pid", "course")

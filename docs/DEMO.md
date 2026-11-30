@@ -50,7 +50,7 @@ wallet from the command line: give it the link of the page's "Open in a wallet" 
 never read from a file once imported), a compose file and a Caddyfile:
 
 ```bash
-cp deploy/.env.example deploy/.env      # ISSUER_HOST, DEMO_HOST and the ports
+cp deploy/.env.example deploy/.env      # ISSUER_HOST, DEMO_HOST, VERIFIER_HOST and the ports
 docker compose -f deploy/compose.yaml up -d --build
 ```
 
@@ -100,14 +100,15 @@ What the stack does:
 
 ### Every month
 
-The demo PKI's certificates last 90 days and its CRLs 30. Renew both, then restart the three services: the
-issuers for their new certificates, and the demo service for the demo wallet's new key-attestation signer (with the
-old one in its memory every run of the demo wallet is refused):
+The demo PKI's certificates last 90 days and its CRLs 30. Renew both, then restart the services: the issuers for
+their new certificates, the demo service for the demo wallet's new key-attestation signer (with the old one in its
+memory every run of the demo wallet is refused), and the canteen, which also reads the issuers' new root as soon as
+its file changes:
 
 ```bash
 docker compose -f deploy/compose.yaml run --rm init python tools/deploy_init.py /secrets /softhsm --renew \
   --public /public
-docker compose -f deploy/compose.yaml restart cunho-pid cunho-course demo
+docker compose -f deploy/compose.yaml restart cunho-pid cunho-course demo verifier
 ```
 
 Credentials issued before then no longer verify, which a demo can live with. Operator tokens, secret keys, the
@@ -154,7 +155,7 @@ the keys. A demo can be started again from nothing, so the simplest backup is no
 ## On a server
 
 One small VM is enough (one vCPU, 2 GB of memory): cunho is a long-running server with a database, keys and a
-background task, so it cannot run on a serverless platform. Point `ISSUER_HOST` and `DEMO_HOST` at it in DNS, set
+background task, so it cannot run on a serverless platform. Point `ISSUER_HOST`, `DEMO_HOST` and `VERIFIER_HOST` at it in DNS, set
 them in `deploy/.env` without ports, and start the stack: Caddy gets certificates from Let's Encrypt. To serve the
 page from another site, have that site rewrite `/api/*`, `/login/*`, `/consent/*`, `/operator*`, `/o/*`,
 `/offers/*` and `/vct/*` to `DEMO_HOST` and set `DEMO_PUBLIC_URL` to its origin, so the demo accepts its forms and
@@ -191,3 +192,22 @@ digest of its Type Metadata, which wallets may fetch from that URL: the site at 
 byte for byte, as `application/json`). Caddy answers it on `DEMO_HOST`, which is enough when `DEMO_HOST` is
 foaap.app. A demo under another domain changes the `vct` in both files of `demo/metadata/course` (the SD-JWT VC
 configuration and the Type Metadata) to a URL on that domain.
+
+## The student card and the canteen
+
+The course provider also publishes a student card (`app.foaap.student_card_sd_jwt`, type
+`https://foaap.app/vct/student-card/1`, answered on `DEMO_HOST` like the course certificate's): name, student number,
+European Student Identifier, institution, programme, academic year, status and validity, each selectively
+disclosable. The institution's own system offers it, through the operator API (the Moodle plugin does); the demo's
+screens do not, and decline a wallet's login that asks for it.
+
+`VERIFIER_HOST` serves a campus service that asks for it: a canteen (`src/cunho_verifier`) whose till shows a QR code.
+The wallet fetches a signed request (OpenID4VP 1.0, `client_id` prefix `x509_san_dns`, under a CA the service makes
+for itself on first start, kept in the `verifier-data` volume and made anew by a start in its last month; its root is
+at `/certs/verifier-ca.pem`), shares only
+the status, the institution and the validity (DCQL), and posts its answer encrypted to a key made for that request
+(`direct_post.jwt`). The canteen checks the issuer's signature on a valid path to the issuers' root, the type and
+time, each disclosure, the key binding JWT (the card's key, the request's nonce and `client_id`, the hash of what is
+shown), the status list (signed by the card's own certificate or one the same CA issued, read from the course
+provider on the internal network), and that the student is active. A wallet trusts the canteen's certificate only
+as far as its own policy goes: one that asks for a registered relying party refuses it.

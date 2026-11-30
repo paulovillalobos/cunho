@@ -1,0 +1,10 @@
+# On the second host, not on the node.
+[Unit]
+Description=Every five minutes: what the node sent is made unchangeable
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

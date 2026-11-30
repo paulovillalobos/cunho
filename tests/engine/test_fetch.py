@@ -46,6 +46,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         self.seen.append(("POST", self.path, dict(self.headers), body))
+        if self.path.startswith("/hook/"):
+            status = int(self.path.rsplit("/", 1)[1])
+            self._send(status, b"" if status == 204 else b"anything", "text/html", Location="http://127.0.0.1/hook/200")
+            return
         self._send(200, body[::-1], "application/ocsp-response")
 
     def do_GET(self) -> None:
@@ -526,3 +530,51 @@ def test_a_resolver_answer_that_is_not_an_address_is_a_refusal() -> None:
 
     with pytest.raises(FetchError, match="cannot be resolved"):
         get(fetcher(resolve=garbled), "http://crl.example/crl")
+
+
+def test_a_delivery_carries_its_own_headers_and_any_2xx_is_delivered(server: int) -> None:
+    """An alert to a webhook: the caller's Authorization goes with it, the reply may be of any type and any 2xx
+    status, and nothing else counts: not a redirect, not an error, not a host that is not public."""
+    Handler.seen.clear()
+    f = fetcher()
+    for status in (200, 202, 204):
+        f.deliver(
+            f"http://hooks.example:{server}/hook/{status}",
+            b"start rule - deployment time",
+            content_type="text/plain",
+            headers={"Authorization": "Bearer secret-of-the-hook"},
+            budget=2.0,
+        )
+    method, path, headers, body = Handler.seen[-1]
+    assert (method, path, body) == ("POST", "/hook/204", b"start rule - deployment time")
+    assert headers["Authorization"] == "Bearer secret-of-the-hook" and headers["Content-Type"] == "text/plain"
+    assert headers["Host"] == f"hooks.example:{server}"
+    for status in (302, 400, 500):
+        with pytest.raises(FetchError, match="did not accept the delivery"):
+            f.deliver(f"http://hooks.example:{server}/hook/{status}", b"x", content_type="text/plain", budget=2.0)
+    f.deliver(f"http://hooks.example:{server}/hook/200", b"x", content_type="text/plain", budget=2.0)  # not remembered
+    with pytest.raises(FetchError, match="not public"):
+        Fetcher(None, resolve=local).deliver(
+            f"http://hooks.example:{server}/hook/200", b"x", content_type="text/plain", budget=2.0
+        )
+    with pytest.raises(FetchError, match="not one the operator allows"):
+        Fetcher({"elsewhere.example"}, resolve=local, loopback_for_tests=True).deliver(
+            f"http://hooks.example:{server}/hook/200", b"x", content_type="text/plain", budget=2.0
+        )
+    for name in ("Host", "content-length", "Connection", "Content-Type"):
+        with pytest.raises(FetchError, match="may not replace"):  # the caller's headers add, they do not replace
+            f.deliver(
+                f"http://hooks.example:{server}/hook/200",
+                b"x",
+                content_type="text/plain",
+                headers={name: "x"},
+                budget=2.0,
+            )
+    with pytest.raises(FetchError):  # a header that would write a line of its own is not sent
+        f.deliver(
+            f"http://hooks.example:{server}/hook/200",
+            b"x",
+            content_type="text/plain",
+            headers={"Authorization": "Bearer a\r\nX-Injected: 1"},
+            budget=2.0,
+        )

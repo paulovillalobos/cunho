@@ -12,11 +12,16 @@
 		# The compose file publishes TCP only, so HTTP/3, which needs UDP, is not offered.
 		protocols h1 h2
 		# A request's headers and body must arrive in time: a connection fed a trickle of bytes is closed, not held.
+		# 5 seconds for the headers, 10 in all for headers and body, as on the pilot node (final attack, service.md
+		# H1); write bounds the time to the end of the answer, idle a kept-alive connection that sends nothing more.
+		# How many connections one client holds Caddy cannot cap without a plugin: not capped here.
 		timeouts {
-			read_header 10s
-			read_body 30s
-			idle 2m
+			read_header 5s
+			read_body 10s
+			write 30s
+			idle 30s
 		}
+		max_header_size 16KiB
 	}
 }
 
@@ -37,10 +42,13 @@
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options "nosniff"
 	}
-	# And set again as the response is written, so a header the application sent is replaced, not sent twice.
+	# And set again as the response is written, so a header the application sent is replaced, not sent twice; and
+	# what would name the server software (Caddy's own Server and Via, an application's Server) is taken away.
 	header {
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options "nosniff"
+		-Server
+		-Via
 		defer
 	}
 }
@@ -52,6 +60,10 @@
 	# is answered here: with the same headers.
 	handle_errors {
 		import headers
+	}
+	# The issuers take token, credential and notification requests, all small: 1 MiB at most (413 past it).
+	request_body {
+		max_size 1MiB
 	}
 	# Exclusive blocks, tried in this order: respond would otherwise run before reverse_proxy whatever the order.
 	# The operator API stays on the internal network, where only the demo service reaches it.
@@ -68,11 +80,17 @@
 	}
 	@pid path /pid /pid/* /.well-known/openid-credential-issuer/pid /.well-known/oauth-authorization-server/pid
 	handle @pid {
-		reverse_proxy cunho-pid:8000
+		reverse_proxy cunho-pid:8000 {
+			header_down -Server
+			header_down -Via
+		}
 	}
 	@course path /course /course/* /.well-known/openid-credential-issuer/course /.well-known/oauth-authorization-server/course
 	handle @course {
-		reverse_proxy cunho-course:8000
+		reverse_proxy cunho-course:8000 {
+			header_down -Server
+			header_down -Via
+		}
 	}
 	handle {
 		respond 404
@@ -86,6 +104,10 @@
 	handle_errors {
 		import headers
 	}
+	# The page, the login screens and the console take forms and small JSON: 1 MiB at most (413 past it).
+	request_body {
+		max_size 1MiB
+	}
 	# The course certificate's Type Metadata, byte for byte (vct#integrity is its digest). Its vct names foaap.app:
 	# this answers it when DEMO_HOST is that host, or when the site there rewrites /vct/* here (docs/DEMO.md).
 	handle /vct/course-certificate/1 {
@@ -94,7 +116,40 @@
 		header Content-Type application/json
 		file_server
 	}
+	handle /vct/student-card/1 {
+		root * /srv/type_metadata
+		rewrite * /student-card-1.json
+		header Content-Type application/json
+		file_server
+	}
 	handle {
-		reverse_proxy demo:8000
+		reverse_proxy demo:8000 {
+			header_down -Server
+			header_down -Via
+		}
+	}
+}
+
+{$VERIFIER_HOST} {
+	import tls_policy
+	import headers
+	handle_errors {
+		import headers
+	}
+	# No body larger than 256 KiB: 413 here, never passed on. The verifier takes a little less (255 KiB).
+	request_body {
+		max_size 256KiB
+	}
+	# The canteen of the demo: its till page, the requests a wallet fetches and the answers it posts.
+	handle {
+		reverse_proxy verifier:8000 {
+			header_down -Server
+			header_down -Via
+			# The whole body taken before the verifier is called, the whole answer taken from it at once: a client
+			# that sends or reads slowly holds this proxy only (as on the pilot node). The buffer is larger than
+			# max_size, never the same: a body that fills it would be passed on with the rest still to come.
+			request_buffers 320KiB
+			response_buffers 1MiB
+		}
 	}
 }

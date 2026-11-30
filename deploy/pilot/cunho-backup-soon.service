@@ -1,0 +1,12 @@
+# Started by cunho-backup.path at a write of the applied set: the backup ten minutes later. While this waits, the
+# path unit does not watch (systemd), and the backup it then queues takes every write of the wait. Once it has queued
+# the backup it ends, so the path watches again at once: a write while that backup runs starts a new wait, and a
+# later backup. (And backup.sh itself, at its end, starts this again when the set changed while it ran, for the case
+# where the queued backup was merged into one already running: no write of the set is left without a later backup.)
+[Unit]
+Description=A backup ten minutes after the applied set was written
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sleep 600
+ExecStartPost=/bin/systemctl start --no-block cunho-backup.service

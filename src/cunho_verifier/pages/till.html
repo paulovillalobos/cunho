@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="{{lang}}"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{name}}</title>
+<link rel="stylesheet" href="/till/till.css">
+</head><body>
+<main id="till">
+<section id="code-area" aria-live="polite">
+<p id="scan">{{scan}}</p>
+<div id="qr" role="img" aria-label="QR"></div>
+<p id="asks-as">{{asks_as}}</p>
+<p id="fallback">{{fallback}}</p>
+<p id="notice" hidden></p>
+<p id="support" hidden>{{support}}</p>
+<p id="told">{{notice}}</p>
+<p id="privacy">{{privacy}}: {{privacy_url}}</p>
+</section>
+<section id="result-area" aria-live="assertive">
+<div id="result" hidden><span id="result-number"></span><p id="result-sentence"></p><p id="result-claims"></p></div>
+<p id="line" hidden></p>
+<ol id="strip"></ol>
+</section>
+</main>
+<script id="texts" type="application/json">{{texts}}</script>
+<script src="/till/till.js"></script>
+</body></html>

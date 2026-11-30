@@ -1,5 +1,5 @@
-# The images built from this directory (deploy/Dockerfile, tools/oidf/Dockerfile) see only what they copy. Nothing
-# else here reaches an image, and neither do compiled or editor files that lie beside the sources: Python runs a
+# The images built from this directory (deploy/Dockerfile, deploy/pilot/Dockerfile, tools/oidf/Dockerfile) see
+# only what they copy. Nothing else here reaches an image, and neither do compiled or editor files that lie beside the sources: Python runs a
 # compiled file in preference to its source when the two match.
 *
 !pyproject.toml

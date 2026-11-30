@@ -1,0 +1,14 @@
+# /etc/logrotate.d/cunho-wtmp and cunho-btmp on the pilot node (install.sh writes both from this file, with the
+# login record's name in place of FILE and CUNHO_LOG_DAYS - 1 in place of 30; the distribution's own wtmp and btmp
+# files are diverted aside with dpkg-divert): the login records rotated daily, and kept no longer than the journal.
+# `last -f /var/log/wtmp.1` reads the day before. `su root utmp`: /var/log is root:syslog 775 on Ubuntu, and
+# logrotate refuses such a folder unless told whom to rotate as; the global `su root adm` of /etc/logrotate.conf does
+# not apply when this file is read alone (`logrotate -f /etc/logrotate.d/cunho-wtmp`, docs/VERIFIER-OPERATIONS.md 7.2).
+/var/log/FILE {
+    su root utmp
+    missingok
+    daily
+    create 0660 root utmp
+    rotate 30
+    maxage 30
+}

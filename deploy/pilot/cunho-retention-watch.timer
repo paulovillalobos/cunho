@@ -1,0 +1,10 @@
+# On the second host, not on the node.
+[Unit]
+Description=Every hour: has the pilot node's log retention run in the last 48 hours
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+
+[Install]
+WantedBy=timers.target

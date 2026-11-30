@@ -234,11 +234,20 @@ class Pki:
         ca_key = ec.generate_private_key(ec.SECP256R1())
         ca = certificate("Test Issuer Root", ca_key, ca=True)
         leaf_key = ec.generate_private_key(ec.SECP256R1())
+        named = x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key())
         leaf = certificate(
-            "Test Issuer Signer", leaf_key, (ca, ca_key), san=["issuer.test"], name=provider_name("Test Issuer Signer")
+            "Test Issuer Signer",
+            leaf_key,
+            (ca, ca_key),
+            san=["issuer.test"],
+            name=provider_name("Test Issuer Signer"),
+            # As a real signing certificate: it names the key of its CA, and its key is for digital signatures.
+            extensions=[(named, False), (ANNEX_B_SIGNING_USAGE, True)],
         )
         status_key = ec.generate_private_key(ec.SECP256R1())
-        status_leaf = certificate("Test Status Signer", status_key, (ca, ca_key), annex_b=True)
+        status_leaf = certificate(
+            "Test Status Signer", status_key, (ca, ca_key), annex_b=True, san=["status.issuer.test"]
+        )
         wp_key = ec.generate_private_key(ec.SECP256R1())
         wp = certificate("Test Wallet Provider Root", wp_key, ca=True)
         ka = EcKey.generate()

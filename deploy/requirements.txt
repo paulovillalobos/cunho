@@ -1,5 +1,6 @@
-# Every Python package of the demo stack's image (deploy/Dockerfile), at one version, with the hashes of its files.
-# The image installs exactly these: a release made after this file was written cannot enter a build, and a download
+# Every Python package of the demo stack's image (deploy/Dockerfile) and of the pilot verifier's
+# (deploy/pilot/Dockerfile), at one version, with the hashes of its files. An image installs exactly these: a
+# release made after this file was written cannot enter a build, and a download
 # that is not one of these files stops it. One file serves x86-64 and arm64.
 #
 # Made from pyproject.toml (the dependencies and the pkcs11 and demo extras). To move to newer releases, make it

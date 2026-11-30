@@ -1,0 +1,14 @@
+# On the pilot node: a new boot mark at every boot, before Docker starts the stack (deploy/pilot/boot-mark.sh).
+[Unit]
+Description=Mark this boot for the verifier (host_restarted, not restart_unannounced)
+DefaultDependencies=no
+After=local-fs.target
+Before=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cunho-boot-mark /srv/pilot/marks
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

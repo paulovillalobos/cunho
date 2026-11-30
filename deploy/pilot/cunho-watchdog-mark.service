@@ -1,0 +1,15 @@
+# On the pilot node: the watchdog's exit of the verifier (code 70) noted in root's marks folder, out of the process's
+# reach (deploy/pilot/watchdog-mark.sh). Restarted with Docker.
+[Unit]
+Description=Note the verifier's watchdog exits in root's marks folder
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+ExecStart=/usr/local/sbin/cunho-watchdog-mark /srv/pilot/marks
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

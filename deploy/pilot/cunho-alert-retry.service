@@ -1,0 +1,13 @@
+# On both hosts: the lines the hosts send themselves (admin_login, unit_failed, log_retention_missing) that a channel
+# did not take are kept in /var/spool/cunho-alerts and sent again from here, each to the channel that missed it, for
+# seven days at most (deploy/pilot/alert-line.py).
+[Unit]
+Description=Send again the hosts' own alert lines that a channel did not take
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -S /usr/local/lib/cunho/alert-line.py --retry /var/spool/cunho-alerts /etc/cunho/login-alerts.json
+TimeoutStartSec=120
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full

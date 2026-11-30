@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.3.0 (2026-11-30)
+
+The hosted verifier (`src/cunho_verifier`, `docs/VERIFIER.md`): one service that checks, for any number of relying
+parties, the credentials a person's wallet presents, so that a party runs no OpenID4VP code of its own.
+
+- OpenID4VP 1.0 with DCQL: requests signed with the verifier's own certificate (`x509_hash` by default, or `x509_san_dns`),
+  answers encrypted to a key made for each request (`direct_post.jwt`), on another device by QR code or on the same
+  device.
+- Three formats: SD-JWT VC (the PID and attestations), ISO/IEC 18013-5 mdoc (the PID, the mDL, any document type)
+  and, where an issuer entry opts in, a W3C Verifiable Credential as a JWT (`jwt_vc_json`, VCDM 1.1 and 2.0).
+- Each answer checked in full: the issuer's signature on a valid path to the roots the party trusts, type and
+  validity, every disclosure or item against the digests the issuer signed, the key binding to this very request,
+  the status list (Token Status List in JWT or CWT form, Bitstring Status List or StatusList2021), every claim
+  asked for, and the party's own rule. A presentation counts once.
+- A parties file: each party's registered attributes (Implementing Regulation (EU) 2025/848) bound what it may ask;
+  each issuer it accepts is its own entry, with its roots, its name, its types and a sample credential that must
+  verify before the file loads.
+- A hosted till page, an API for a party's own backend, per-party budgets, a usage count that keeps no one's data,
+  and verdicts erased once read or after sixty seconds.
+- Health, readiness, alerts and an automatic stop when the node can no longer vouch for its answers; a probe from a
+  second host that presents a valid and a revoked credential every minute.
+- A pilot deployment for one rented node and a second host (`deploy/pilot/`, `docs/VERIFIER-OPERATIONS.md`):
+  install, release and rollback by signed tag, sealed backups, restore, key rotation, retention and runbooks.
+- The demo stack gains a canteen (`VERIFIER_HOST`) that asks a wallet for the student card; the demo's own screens
+  decline a login that asks for the student card, which the institution's system issues.
+- `tools/shipped_keys.py` lists every key that ships in this repository; the verifier refuses to run on one.
+
 ## 0.2.0 (2026-11-23)
 
 - Operator scopes (`CUNHO_OPERATOR_SCOPES`): each operator token may be limited to some admin actions and some

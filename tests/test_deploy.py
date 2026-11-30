@@ -11,6 +11,8 @@ import tomllib
 from pathlib import Path
 from types import ModuleType
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 DEPLOY = ROOT / "deploy"
 
@@ -31,6 +33,7 @@ block, said = TRY.block, TRY.said
 COMPOSE = TRY.as_text((DEPLOY / "compose.yaml").read_bytes())
 CADDYFILE = TRY.caddyfile_text(DEPLOY / "Caddyfile")
 DOCKERFILE = (DEPLOY / "Dockerfile").read_text()
+PILOT_DOCKERFILE = (DEPLOY / "pilot" / "Dockerfile").read_text()
 LOCK = DEPLOY / "requirements.txt"
 
 
@@ -44,9 +47,13 @@ def site(host: str) -> str:
 # What Caddy is told, as it was tried: the sha256 of what the Caddyfile says and of the service that starts Caddy on
 # it. test_caddy_is_told_what_was_tried_and_nothing_else says what to do when one of them changes.
 TRIED = {
-    "deploy/Caddyfile": "8fc32a155ba7b7acfe3d274ec0240836c959c914b8e2e786178bfe53145bf998",
-    "the caddy service of deploy/compose.yaml": "4400c8fe8ddf47ad74776d8a26b0c55ceb6c1b91dd144a8d2765c744503e98c6",
+    "deploy/Caddyfile": "f562bae481572928f696519db6e3f1b91a337066748b93a074e65ee1b17c2e7d",
+    "the caddy service of deploy/compose.yaml": "1e4a228ea49a6ad3ee7d5e32d0013ac5772b5b9e5a45769258248dd81b58f325",
 }
+# What was changed since it was tried, and has not been tried yet: its digest and why. Never put in TRIED by hand:
+# the test then expects a failure (xfail, strict) and says so, until tools/try_caddy.py has tried the file and its
+# printed digest replaces the one in TRIED (and the entry here goes).
+CHANGED_UNTRIED: dict[str, tuple[str, str]] = {}
 
 
 def test_the_outside_network_carries_ipv6() -> None:
@@ -68,7 +75,8 @@ def test_only_caddy_is_published_and_on_the_outside_network() -> None:
 
 
 def test_every_image_is_pinned_by_digest() -> None:
-    bases = re.findall(r"^FROM (\S+)", DOCKERFILE, re.M)
+    bases = re.findall(r"^FROM (\S+)", DOCKERFILE, re.M) + re.findall(r"^FROM (\S+)", PILOT_DOCKERFILE, re.M)
+    assert len(bases) >= 2
     images = [i for i in re.findall(r"^\s+image: (\S+)", COMPOSE, re.M) if i != "cunho-demo:local"]
     assert bases and images
     for image in bases + images:
@@ -78,8 +86,11 @@ def test_every_image_is_pinned_by_digest() -> None:
 def test_the_image_takes_only_locked_dependencies() -> None:
     """Every Python package of the image is the version and the file the lock names: a release made after the lock
     cannot enter a build, and a download that differs from the locked one stops it."""
+    for dockerfile in (DOCKERFILE, PILOT_DOCKERFILE):
+        installs = [line for line in dockerfile.splitlines() if "pip " in line and not line.lstrip().startswith("#")]
+        assert installs
+        assert all("--require-hashes" in line and "--only-binary" in line for line in installs), installs
     installs = [line for line in DOCKERFILE.splitlines() if "pip " in line and not line.lstrip().startswith("#")]
-    assert installs
     for line in installs:
         assert "--require-hashes" in line and "--only-binary" in line and "requirements.txt" in line, line
     entries = re.split(r"\n(?=[A-Za-z0-9])", LOCK.read_text())
@@ -105,7 +116,15 @@ def test_caddy_sets_the_headers_on_what_it_answers_itself() -> None:
     snippet = re.search(r"^\(headers\) \{\n(.*?)^\}", CADDYFILE, re.M | re.S)
     assert snippet
     two = '\t\tStrict-Transport-Security "max-age=31536000"\n\t\tX-Content-Type-Options "nosniff"\n'
-    assert said(snippet.group(1)) == f"\theader {{\n{two}\t}}\n\theader {{\n{two}\t\tdefer\n\t}}\n"
+    # And, as the response is written, nothing that names the server software: Caddy's own Server and Via, and an
+    # application's Server (each reverse_proxy takes them away from what it passes on too).
+    gone = "\t\t-Server\n\t\t-Via\n"
+    assert said(snippet.group(1)) == f"\theader {{\n{two}\t}}\n\theader {{\n{two}{gone}\t\tdefer\n\t}}\n"
+    proxies = re.findall(
+        r"^\t\treverse_proxy (\S+) \{\n\t\t\theader_down -Server\n\t\t\theader_down -Via\n", CADDYFILE, re.M
+    )  # noqa: E501
+    assert sorted(proxies) == ["cunho-course:8000", "cunho-pid:8000", "demo:8000", "verifier:8000"]
+    assert not re.search(r"^\t\treverse_proxy \S+$", CADDYFILE, re.M)
     for host in ("ISSUER_HOST", "DEMO_HOST"):
         assert re.search(r"^\timport headers$", site(host), re.M), host
 
@@ -154,6 +173,16 @@ def test_caddy_is_told_what_was_tried_and_nothing_else() -> None:
     # with its own lines: an alias stands there only as the whole value of a key, for one block at the top.
     assert TRY.misread(COMPOSE) is None, f"deploy/compose.yaml has {TRY.misread(COMPOSE)}"
     assert TRY.digests(CADDYFILE, COMPOSE).keys() == TRIED.keys()
+    untried = [
+        f"{name}: {CHANGED_UNTRIED[name][1]}"
+        for name, digest in TRY.digests(CADDYFILE, COMPOSE).items()
+        if digest != TRIED[name] and name in CHANGED_UNTRIED and digest == CHANGED_UNTRIED[name][0]
+    ]
+    if untried:
+        pytest.xfail(
+            "changed since it was tried on a running Caddy, and not tried yet (run python tools/try_caddy.py): "
+            + "; ".join(untried)
+        )
     for name, digest in TRY.digests(CADDYFILE, COMPOSE).items():
         assert digest == TRIED[name], (
             f"{name} no longer says what was tried on a running Caddy: "
@@ -170,6 +199,20 @@ def test_caddy_offers_only_what_the_stack_serves_and_ends_slow_requests() -> Non
     assert re.search(r"protocols h1 h2$", options.group(1), re.M)
     for name in ("read_header", "read_body", "idle"):
         assert re.search(rf"^\s+{name} \d+[sm]$", options.group(1), re.M), name
+    # Final attack H1: short enough that slow bodies cannot pile up; and no site takes a body larger than 1 MiB.
+    for name, value in (("read_header", "5s"), ("read_body", "10s"), ("write", "30s"), ("idle", "30s")):
+        assert re.search(rf"^\s+{name} {value}$", options.group(1), re.M), name
+    assert re.search(r"^\s+max_header_size 16KiB$", options.group(1), re.M)
+    for host in ("ISSUER_HOST", "DEMO_HOST", "VERIFIER_HOST"):
+        assert re.search(r"request_body \{\n\t\tmax_size (256KiB|1MiB)\n\t\}", site(host)), host
+    # The verifier is called only once the whole body is here, and its whole answer is taken at once (fourth
+    # attack on the service, F1 and F2): a client that sends or reads slowly holds the proxy, never the verifier.
+    verifier = site("VERIFIER_HOST").split("reverse_proxy verifier:8000 {", 1)[1]
+    # And its buffer is larger than the body's max_size, never the same (fifth attack N1: a body that fills a buffer
+    # of exactly its size is passed on with the rest still to come).
+    assert re.search(r"^\t\tmax_size 256KiB$", site("VERIFIER_HOST"), re.M)
+    assert re.search(r"^\t+request_buffers 320KiB$", verifier, re.M)
+    assert re.search(r"^\t+response_buffers 1MiB$", verifier, re.M)
 
 
 def test_the_operator_api_is_refused_before_anything_is_proxied() -> None:
@@ -203,7 +246,7 @@ def test_an_image_build_sees_only_what_it_copies() -> None:
     rules = [line for line in (ROOT / ".dockerignore").read_text().splitlines() if line and not line.startswith("#")]
     assert rules[0] == "*", "everything is left out unless a later line lets it in"
     allowed = [line[1:] for line in rules if line.startswith("!")]
-    for dockerfile in (DOCKERFILE, (ROOT / "tools" / "oidf" / "Dockerfile").read_text()):
+    for dockerfile in (DOCKERFILE, PILOT_DOCKERFILE, (ROOT / "tools" / "oidf" / "Dockerfile").read_text()):
         copied = [s for line in re.findall(r"^COPY (?!--)(.+) \S+$", dockerfile, re.M) for s in line.split()]
         assert copied
         for source in copied:
@@ -212,3 +255,19 @@ def test_an_image_build_sees_only_what_it_copies() -> None:
     last_allowed = max(index for index, line in enumerate(rules) if line.startswith("!"))
     for left_out in ("**/__pycache__", "**/*.py[cod]"):
         assert rules.index(left_out) > last_allowed, left_out
+
+
+def test_the_pilot_image_holds_the_verifier_and_nothing_of_the_demo() -> None:
+    """The pilot's image copies the lock and the two packages the verifier runs from: no tool, test, demo service or
+    SoftHSM. It runs as the user the pilot's scripts give the data to, and the scripts build it from this file and
+    never from the demo's: a release cut before this file was there is refused (pentest ops.md, L1)."""
+    lines = [line for line in PILOT_DOCKERFILE.splitlines() if not line.lstrip().startswith("#")]
+    copied = [s for line in lines if line.startswith("COPY ") for s in line.split()[1:-1]]
+    assert sorted(copied) == ["deploy/requirements.txt", "src/cunho", "src/cunho_verifier"]
+    assert not any(word in " ".join(lines).lower() for word in ("softhsm", "apt-get", "tools/", "tests/", "demo"))
+    assert "USER cunho" in lines
+    common = (DEPLOY / "pilot" / "common.sh").read_text()
+    uid = re.search(r"^RUN_UID=(\d+)", common, re.M)
+    assert uid and f"--uid {uid.group(1)} " in PILOT_DOCKERFILE
+    assert 'docker build --pull=false -f "$work/deploy/pilot/Dockerfile"' in common
+    assert "deploy/Dockerfile" not in common.replace("deploy/pilot/Dockerfile", "")

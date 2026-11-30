@@ -1,6 +1,6 @@
 # cunho
 
-**The production credential issuer for the EU Digital Identity Wallet.**
+**The production credential issuer and verifier for the EU Digital Identity Wallet.**
 
 From 24 December 2026 every EU Member State must offer its citizens a European Digital Identity Wallet, and every
 organisation that puts credentials into those wallets must speak the same protocols, prove which wallet it is talking
@@ -15,7 +15,7 @@ meant for production.
 cunho is built to run in production, and built from the law down: every rule it enforces is traced to the article,
 specification or standard it comes from, and to the test that proves it.
 
-[Live demo](https://demo.foaap.app) · [Operating guide](docs/operations.md) · [Design](DESIGN.md) ·
+[Live demo](https://demo.foaap.app) · [Operating guide](docs/operations.md) · [Verifier](docs/VERIFIER.md) · [Design](DESIGN.md) ·
 [Security](SECURITY.md) · [Commercial licence](#use-cunho-in-production)
 
 ## Where it stands
@@ -24,9 +24,10 @@ specification or standard it comes from, and to the test that proves it.
 |---|---|
 | **Wallets** | Lissi and Paradym store cunho's credentials in their released apps. The EU reference OpenID4VCI library receives both the PID and the course certificate, in both formats. For each wallet we tested, we know where it departs from the specifications and how cunho meets it. |
 | **Conformance** | All five OpenID Foundation conformance plans pass as expected: HAIP issuer and wallet, pre-authorized, and their mdoc variants. |
-| **Tests** | 3,410 tests, written rule by rule, that run on every change. Then every refusal in the engine is removed or altered in turn, and the tests must catch each one. |
+| **Tests** | 4,265 tests, written rule by rule, that run on every change. Then every refusal in the engine is removed or altered in turn, and the tests must catch each one. |
 | **Rules** | 416 requirements from EU law, the Architecture and Reference Framework, HAIP, OpenID4VCI and the IETF drafts, each with its source, its strength, the component that enforces it, and its test (`binder/`). |
 | **Security** | A line-by-line security review of the engine, the demo and the live service in November 2026: no critical finding; all three high findings fixed. |
+| **Verifier** | Reads SD-JWT VC, ISO/IEC 18013-5 mdoc and W3C credentials as JWT. Five rounds of attacks on its cryptography, its service and its hosts, each fixed until nothing above low was left. Installed three times from zero on fresh servers, by its own guide. Reads the credentials of walt.id's issuer as they are issued. |
 | **Live** | [issuer.foaap.app](https://issuer.foaap.app) issues a PID and a course certificate to real wallets. |
 
 ## What it does
@@ -49,6 +50,12 @@ specification or standard it comes from, and to the test that proves it.
   (`deploy/`).
 - **Real wallets.** Options for wallets that do not follow the specification to the letter, each off by default,
   each documented, and never for the PID.
+- **Verifier.** A hosted verifier for relying parties (`src/cunho_verifier`, [docs/VERIFIER.md](docs/VERIFIER.md)):
+  OpenID4VP 1.0 with DCQL, signed requests and encrypted answers, for SD-JWT VC, ISO/IEC 18013-5 mdoc and W3C
+  credentials as JWT. Each answer is checked in full (issuer's path to the party's roots, key binding to the
+  request, status list, every claim asked for) and a party can ask for no more than it registered. A till page, an
+  API for the party's own system, and a pilot deployment with its operating guide
+  ([docs/VERIFIER-OPERATIONS.md](docs/VERIFIER-OPERATIONS.md)).
 
 ## Try it
 

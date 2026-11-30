@@ -1,0 +1,137 @@
+# TLS in front of the pilot verifier: one site block for the API host and one for each party's host, each with its
+# own certificate, obtained by the ordinary challenge. No on-demand issuance and no wildcard: a name without a
+# block here gets no certificate and no answer, and the node holds no DNS credential. No access log: the verifier
+# promises that no network address is written down, the proxy's lines included.
+#
+# Installed as /srv/pilot/Caddyfile. Replace every name that ends in pilot.example with a real one. After any
+# change: `deploy/pilot/deploy.sh proxy` (it checks the file, then restarts the proxy; `admin off` means there is
+# no reload). That restart is a deploy: outside the opening hours of every live party, announced a day ahead.
+{
+	admin off
+	# Without an access log Caddy still writes a line, with the client's address, the address it asked for and its
+	# headers, when a request cannot be passed on (the verifier is away) and when an answer is cut short. Those two
+	# loggers stay out of the log, like the access log.
+	log {
+		exclude http.log.error http.handlers.reverse_proxy
+	}
+	servers {
+		# The compose file publishes TCP only, so HTTP/3, which needs UDP, is not offered.
+		protocols h1 h2
+		# The Host of a request must be the name its TLS connection was opened for: one connection is never used
+		# for another of this node's hosts (421 Misdirected Request otherwise).
+		strict_sni_host on
+		# A request's headers and body must arrive in time: a connection fed a trickle of bytes is closed, not held
+		# (final attack, service.md H1). A request has 5 seconds for its headers and 10 in all for headers and body
+		# (Go's ReadHeaderTimeout and ReadTimeout; the verifier's own limit, VERIFIER_BODY_SECONDS, 5 by default,
+		# ends a slow body sooner); write bounds the time to the end of the answer; idle ends a kept-alive
+		# connection that sends nothing more. What Caddy has no way to cap without a plugin: how many connections
+		# one client holds. That cap is the verifier's (per client range 32, the whole listener 256), behind
+		# these timeouts.
+		timeouts {
+			read_header 5s
+			read_body 10s
+			write 30s
+			idle 30s
+		}
+		# Headers of 16 KiB at most, as the verifier's own reader (uvicorn --h11-max-incomplete-event-size 16384).
+		max_header_size 16KiB
+	}
+}
+
+(tls_policy) {
+	# TLS 1.3, or 1.2 with the suites BCP 195 recommends (RFC 9325 §4.2).
+	tls {
+		protocols tls1.2 tls1.3
+		ciphers TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384 TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+	}
+}
+
+(headers) {
+	# On everything this host answers, Caddy's own errors included. Set at once, so that an answer Caddy writes
+	# after these lines without passing through them again has them.
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+	}
+	# And set again as the response is written, so a header the verifier sent is replaced, not sent twice; and what
+	# would name the server software (Caddy's own Server and Via, the verifier's Server) is taken away.
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		-Server
+		-Via
+		defer
+	}
+}
+
+# What every site block of this node is: the TLS policy, the two headers (on errors too), and everything passed on
+# to the verifier at its fixed address on the node's own network (compose.yaml), never by a service name.
+(to_verifier) {
+	import tls_policy
+	import headers
+	handle_errors {
+		import headers
+	}
+	# No body larger than 256 KiB: a larger one is answered 413 here, never passed on. The verifier itself takes a
+	# little less (a wallet's answer, POST_MOST, 255 KiB; a party's start is 4 KiB), so a body this lets through
+	# whole is refused there at once, never left waiting for a byte that cannot come (fifth attack, service.md N1).
+	request_body {
+		max_size 256KiB
+	}
+	handle {
+		reverse_proxy 172.31.250.3:8000 {
+			# The client's address, as the proxy itself saw it. Set, not added to: whatever X-Forwarded-For the
+			# client sent is overwritten. The verifier takes this header from the proxy's address alone.
+			# (Caddy remarks at a start that this is what it does anyway while no trusted proxy is named. The
+			# line stays: it is the rule, written down, and it holds whatever is configured later.)
+			header_up X-Forwarded-For {remote_host}
+			# The whole body is taken here (at most 256 KiB, within read_body) before the call to the verifier is
+			# opened, so a post never finished never holds a place in the verifier (fourth attack, service.md F1);
+			# and the whole answer is taken from the verifier at once, so a client that reads slowly holds this
+			# proxy only, until write ends it (F2). The buffer is larger than max_size above, never the same: a
+			# body that fills a buffer of exactly its size is passed on with the rest to follow as it comes, and
+			# a client that then sends nothing would hold the verifier after all (fifth attack, N1).
+			request_buffers 320KiB
+			response_buffers 1MiB
+			# Nothing that names the software behind the proxy goes out.
+			header_down -Server
+			header_down -Via
+		}
+	}
+}
+
+# The API host: the host of VERIFIER_URL in pilot.env. It must not be a party's host.
+api.pilot.example {
+	import to_verifier
+}
+
+# The party `probe`, which the second host presents to every minute: a party like any other.
+probe.pilot.example {
+	import to_verifier
+}
+
+# One block for each party: <party id>.<VERIFIER_DOMAIN>. This one is the example.
+cantina.pilot.example {
+	import to_verifier
+}
+
+# Last, and always last: a Host that is none of the names above (another name, a name with a trailing dot, a
+# number) is answered 421 with the two headers, never passed on and never an empty 200. It has no name of its own,
+# so it gets no certificate: a connection for a name without a block above still finds none.
+https:// {
+	import headers
+	handle_errors {
+		import headers
+	}
+	handle {
+		respond 421
+	}
+}
+
+# This node serves no file itself: every block passes everything on to the verifier. A host that serves a static
+# file (a status list) is never a Python http.server: it is Caddy's file_server for that one path, GET and HEAD only,
+# matched case-sensitively, and 404 for everything else (docs/VERIFIER-OPERATIONS.md, "The second host").
+#
+# To add a party: first its DNS record (the node's address, a lifetime of 300 seconds), then a block like the one
+# above with its own host name, then `deploy/pilot/deploy.sh proxy`. Never a wildcard name, and never `on_demand`.
+# To take a party out: remove its block and restart the proxy the same way.

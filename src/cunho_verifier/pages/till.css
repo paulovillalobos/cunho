@@ -1,0 +1,42 @@
+:root { --bg: #f6f5f1; --ink: #16211d; --muted: #5b6762; --card: #fff; --ok: #0b5d4b; --no: #a32121; --wait: #8a5a00; --wait-bg: #fff4d6; }
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 20px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+[hidden] { display: none !important; }
+/* A party with two languages: each line is said in both, one under the other. */
+main p, main h1, #strip .sentence { white-space: pre-line; }
+main#till { min-height: 100%; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; padding: 24px; align-items: start; }
+@media (max-width: 900px) { main#till { grid-template-columns: 1fr; } }
+section { background: var(--card); border-radius: 16px; padding: 24px; box-shadow: 0 1px 3px rgba(0, 0, 0, .08); }
+#code-area { text-align: center; }
+#scan { font-size: 26px; font-weight: 600; margin: 0 0 12px; }
+#qr svg { width: min(62vh, 100%); height: auto; max-width: 520px; }
+#asks-as { color: var(--muted); font-size: 17px; margin: 12px 0; }
+#fallback { font-size: 19px; margin: 12px 0; }
+#fallback.large { font-size: 30px; font-weight: 700; color: var(--wait); background: var(--wait-bg); border-radius: 12px; padding: 14px; }
+#notice { font-size: 34px; font-weight: 700; color: var(--wait); background: var(--wait-bg); border-radius: 12px; padding: 28px 16px; margin: 24px 0; }
+#support { font-size: 22px; }
+#told { font-size: 17px; margin: 12px 0; }
+#told:empty { display: none; }
+#privacy { color: var(--muted); font-size: 16px; }
+#result-area { min-height: 320px; }
+#result { border-radius: 14px; padding: 28px; color: #fff; }
+#result.accepted { background: var(--ok); }
+#result.refused { background: var(--no); }
+#result.try_again { background: var(--wait); }
+#result-number { display: inline-block; font-size: 22px; font-weight: 700; border: 2px solid rgba(255, 255, 255, .7); border-radius: 999px; min-width: 44px; padding: 2px 12px; text-align: center; }
+#result-sentence { font-size: 40px; font-weight: 700; line-height: 1.15; margin: 14px 0 8px; }
+#result-claims { font-size: 26px; margin: 0; overflow-wrap: anywhere; }
+#line { font-size: 26px; font-weight: 600; color: var(--wait); background: var(--wait-bg); border-radius: 12px; padding: 18px; margin: 16px 0 0; }
+#strip { list-style: none; margin: 16px 0 0; padding: 0; }
+#strip li { display: grid; grid-template-columns: 52px 1fr auto; gap: 12px; align-items: center; padding: 10px 12px; border-left: 8px solid var(--muted); background: var(--bg); border-radius: 8px; margin-top: 8px; font-size: 18px; }
+#strip li.accepted { border-color: var(--ok); }
+#strip li.refused { border-color: var(--no); }
+#strip li.try_again { border-color: var(--wait); }
+#strip .number { font-weight: 700; }
+#strip .time { color: var(--muted); font-variant-numeric: tabular-nums; }
+main#enrol { max-width: 640px; margin: 0 auto; padding: 32px 16px; }
+main#enrol h1 { font-size: 28px; }
+#digits { font-size: 72px; font-weight: 700; letter-spacing: .08em; font-variant-numeric: tabular-nums; margin: 12px 0; }
+#failed { font-size: 24px; color: var(--no); }
+main#enrol a { display: inline-block; background: var(--ink); color: #fff; border-radius: 10px; padding: 12px 18px; text-decoration: none; }

@@ -1,0 +1,18 @@
+# The firewall rules of deploy/pilot/egress.sh (installed as /usr/local/sbin/cunho-egress), at every boot, BEFORE
+# Docker starts the containers: there is no moment after a boot with the containers up and the rules not yet there.
+# egress.sh makes the chain DOCKER-USER itself; Docker keeps a chain of that name that exists, and puts its jump to it
+# first in FORWARD (host-check.sh checks the jump and the order; a restart of Docker is in section 7.2).
+[Unit]
+Description=Keep the pilot's container networks from the link-local range and from this host
+DefaultDependencies=no
+After=local-fs.target network-pre.target
+Before=docker.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/cunho-egress
+
+[Install]
+WantedBy=multi-user.target

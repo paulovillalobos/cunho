@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="{{lang}}"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{name}}</title>
+<link rel="stylesheet" href="/till/till.css">
+</head><body>
+<main id="enrol">
+<h1>{{enrol_title}}</h1>
+<p id="say" hidden>{{enrol_digits}}</p>
+<p id="digits" aria-live="assertive"></p>
+<p id="then" hidden>{{enrol_then}} <a href="/till">{{enrol_open}}</a></p>
+<p id="failed" hidden></p>
+</main>
+<script id="texts" type="application/json">{{texts}}</script>
+<script src="/till/enrol.js"></script>
+</body></html>

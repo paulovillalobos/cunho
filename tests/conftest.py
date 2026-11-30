@@ -16,6 +16,16 @@ import pytest
 from tests.engine.helpers import with_database
 
 
+def pytest_sessionstart(session: pytest.Session) -> None:
+    """No test of this repository runs as root. A script under test that takes a real path for a temporary one would
+    then change the machine it runs on, and what needs root is not a test but a trial of
+    docs/VERIFIER-OPERATIONS.md 7.2."""
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.exit(
+            "the tests do not run as root: run them as a user (root trials: docs/VERIFIER-OPERATIONS.md 7.2)", 4
+        )
+
+
 def _postgres_bin() -> Path | None:
     """The directory of initdb and pg_ctl: CUNHO_TEST_PG_BIN, the PATH, Homebrew's or Debian's."""
     candidates = [os.environ.get("CUNHO_TEST_PG_BIN"), os.path.dirname(shutil.which("initdb") or "")]

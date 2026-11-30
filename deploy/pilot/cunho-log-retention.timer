@@ -1,0 +1,9 @@
+[Unit]
+Description=Once a day: the technical logs' retention on the pilot node
+
+[Timer]
+OnCalendar=*-*-* 02:40:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

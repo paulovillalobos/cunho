@@ -1,0 +1,13 @@
+# On the second host, not on the node.
+[Unit]
+# A failure is told to the alert channels by the host itself (cunho-failed@.service), never only in the journal.
+OnFailure=cunho-failed@%n.service
+Description=Alert when the pilot node's daily log retention has not been seen for 48 hours
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cunho-retention-watch /srv/cunho
+TimeoutStartSec=120
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full

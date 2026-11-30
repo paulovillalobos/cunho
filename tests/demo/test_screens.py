@@ -13,7 +13,7 @@ from urllib.parse import urlencode, urlsplit
 import pytest
 
 from cunho.service import Issuer
-from cunho_demo.offers import CARD, COURSE_MDOC, COURSE_SD_JWT, PID_SD_JWT
+from cunho_demo.offers import CARD, COURSE_MDOC, COURSE_SD_JWT, PID_SD_JWT, STUDENT_CARD
 from eudi_probe.jose import EcKey
 from tests.engine.codewallet import CodeWallet, Pkce, Redirect
 
@@ -200,6 +200,30 @@ def test_one_format_of_the_course_certificate_at_a_time(code_demo: Demo, wallets
     login = code_demo.client.get(path_of(location))
     refused = Browser(code_demo, wallets["course"]).post("/login/course", {**hidden(login.text), "persona": "ana"})
     assert refused.status_code == 400 and "one format" in refused.text
+
+
+def test_a_login_for_the_student_card_is_declined(code_demo: Demo, wallets: dict[str, CodeWallet]) -> None:
+    """The institution's own system offers the student card; the demo's screens do not issue it. A wallet that asks
+    for it by the code flow is sent back with access_denied, not left on an error page (the second reviewer)."""
+    browser = Browser(code_demo, wallets["course"])
+    location, _ = browser.start("course", scope_of(code_demo.course, STUDENT_CARD))
+    login = code_demo.client.get(path_of(location))
+    answer = browser.post("/login/course", {**hidden(login.text), "persona": "ana"})
+    back = wallets["course"].client.get(onward(answer), follow_redirects=False)
+    assert Redirect(303, back.headers["location"]).params["error"] == "access_denied"
+
+
+def test_a_login_for_the_student_card_with_a_course_certificate_is_declined(
+    code_demo: Demo, wallets: dict[str, CodeWallet]
+) -> None:
+    """Asked for with a course certificate, the student card is declined all the same (the second reviewer)."""
+    browser = Browser(code_demo, wallets["course"])
+    scopes = f"{scope_of(code_demo.course, COURSE_SD_JWT)} {scope_of(code_demo.course, STUDENT_CARD)}"
+    location, _ = browser.start("course", scopes)
+    login = code_demo.client.get(path_of(location))
+    answer = browser.post("/login/course", {**hidden(login.text), "persona": "ana"})
+    back = wallets["course"].client.get(onward(answer), follow_redirects=False)
+    assert Redirect(303, back.headers["location"]).params["error"] == "access_denied"
 
 
 def test_the_mdoc_course_certificate_by_the_code_flow(code_demo: Demo, wallets: dict[str, CodeWallet]) -> None:

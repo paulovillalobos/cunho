@@ -1,0 +1,9 @@
+[Unit]
+Description=Once a day, outside opening hours: the backup to the second host
+
+[Timer]
+OnCalendar=*-*-* 03:20:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,185 @@
+# The pilot node: one verifier process (VERIFIER_ENV=live) and the proxy in front of it, on a host that runs
+# nothing else. See docs/VERIFIER-OPERATIONS.md. Installed as /srv/pilot/compose.yaml by deploy/pilot/install.sh; every
+# relative path below is relative to that folder.
+#
+# Rules this file keeps, and that a change must keep:
+# - A service name is unique across every stack on a host. A container that is attached to a network shared with
+#   another stack answers to its compose SERVICE NAME on that network, so a second service called "verifier"
+#   takes half of the first one's requests. This node shares no network with any other stack, its services are
+#   named pilot-*, and the proxy reaches the verifier by its fixed address, not by a name.
+# - Nothing here is filled in from the shell's environment: `docker compose -f /srv/pilot/compose.yaml ...` works
+#   as it stands, from the timers too. What differs from node to node is in pilot.env.
+# - The verifier's port is never published. Only the proxy publishes ports.
+name: cunho-pilot
+
+# What a container prints goes to the host's journal (the node is dedicated to the pilot), not to Docker's own files:
+# there it outlives the container (a release, a restart), is held to the retention of deploy/pilot/journald.conf (at
+# most 2 GiB, no line older than CUNHO_LOG_DAYS, 31 days, removed daily by cunho-log-retention.timer), and a flood
+# is cut by journald's rate limit instead of pushing out the last 30 MB in seconds. `docker compose logs` reads it
+# back as before; so does `journalctl CONTAINER_TAG=cunho-pilot-pilot-verifier-1` (the container's name), for one that is gone too.
+x-logging: &logging
+  driver: journald
+  options:
+    tag: "{{.Name}}"
+
+services:
+  # The verifier. The image is built from deploy/pilot/Dockerfile at a release tag, as cunho-verifier-pilot:<tag>, and
+  # the tag in use is also named cunho-verifier-pilot:current (deploy/pilot/deploy.sh does both, and keeps the
+  # image before for a rollback). It runs as the image's own user (uid 10001), never as root.
+  pilot-verifier:
+    image: cunho-verifier-pilot:current
+    restart: unless-stopped  # the watchdog ends a hung process (exit 70); this starts it again
+    read_only: true
+    # Its scratch space runs nothing: no program written there can be started.
+    tmpfs: ["/tmp:noexec,nosuid,nodev,size=64m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    memswap_limit: 512m  # the same figure: no swap on top of the limit
+    pids_limit: 256
+    stop_grace_period: 20s
+    command:
+      - uvicorn
+      - --factory
+      - cunho_verifier.app:create_app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      # One worker: the budgets and the working copy of the status lists are in this one process's memory.
+      # The client's address is taken from the proxy's header, and only when the request comes from the proxy's
+      # own fixed address (pilot-proxy below). Never "*": anyone who reached the port could then name any address.
+      - --proxy-headers
+      - --forwarded-allow-ips
+      - "172.31.250.2"
+      - --no-access-log
+      # No Server header: the answer does not name the software it runs on (the proxy takes it away too).
+      - --no-server-header
+      # Bounds on what clients can hold (final attack, service.md H1): past 600 connections at once uvicorn answers
+      # 503 at once, well under the 4096 descriptors below, so the store, the alerts and the loopback /ready always
+      # keep theirs; a kept-alive connection that sends nothing is closed after 5 s; a request's headers are 16 KiB
+      # at most. (The verifier's own bounds come first: VERIFIER_IN_FLIGHT_MOST, 256, and VERIFIER_BODY_SECONDS.)
+      - --limit-concurrency
+      - "600"
+      - --timeout-keep-alive
+      - "5"
+      - --h11-max-incomplete-event-size
+      - "16384"
+    env_file: [pilot.env]
+    environment:
+      VERIFIER_ENV: live
+      # The marks root writes and the process only reads (common.sh mark_deploy; login-alert.py): a start the
+      # operator announced, and an SSH login to the node, which counts as an alert for the automatic stop.
+      VERIFIER_DEPLOY_MARK: /run/marks/deploy
+      VERIFIER_ADMIN_LOGIN_MARK: /run/marks/admin-login
+      # A new value at every boot of the host (cunho-boot-mark.service): a start after a reboot is host_restarted.
+      VERIFIER_HOST_BOOT_MARK: /run/marks/host-boot
+      VERIFIER_WATCHDOG_MARK: /run/marks/watchdog
+      # Written by restore.sh before its first start: that start is STOPPED, reason restored, until cv resume.
+      VERIFIER_RESTORED_MARK: /run/marks/restored
+      # The public half of the probe's statement key (probe init-statement-key on the second host), root's, read-only:
+      # a statement of the second host (a login, an alert, a wrong yes) is taken only when signed by it.
+      VERIFIER_PROBE_STATEMENT_KEY: /run/public-keys/probe-statement.pub
+    volumes:
+      # The data directory: the store, the applied set, the wrapped keys, the operator log, the marks.
+      - ./data:/data
+      # The party files, which `apply` reads and `cert load` writes a chain into.
+      - ./parties:/parties
+      # The node key K0, the alert tokens, the pilot root's certificate and the test roots: read-only, from a
+      # folder outside the data directory and outside the backup. (During a rotation, the next node key too.)
+      - ./secrets:/run/keys:ro
+      # Root's marks, read-only: the deploy mark (common.sh, mark_deploy), the admin-login mark (login-alert.py)
+      # and the boot mark (boot-mark.sh). The process reads them and cannot write or remove them.
+      - ./marks:/run/marks:ro
+      # Root's public keys, read-only: the probe's statement key's public half (brought by the operator's own hands,
+      # never through the receiver; in no backup: a restore puts it back).
+      - ./public-keys:/run/public-keys:ro
+    networks:
+      pilot-inside:
+        ipv4_address: 172.31.250.3
+    # No image of the process's memory is ever written (the host's core pattern says the same: docs/VERIFIER-OPERATIONS.md).
+    # And a set number of descriptors (Docker's default soft limit is 1024, which Python does not raise): 4096, of
+    # which uvicorn's --limit-concurrency lets clients take at most 600.
+    ulimits:
+      core: 0
+      nofile:
+        soft: 4096
+        hard: 4096
+    # The counters (VERIFIER_COUNTERS_PORT, 9100) are served on the container's own loopback, 127.0.0.1, and are
+    # read with `docker compose exec`; no port is listed here for them or for anything else.
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging: *logging
+
+  # The proxy: TLS for the API host and for each party's host, one certificate a name. Stock image, pinned by
+  # digest (the one deploy/compose.yaml pins). Its certificates and their keys live in its own volume, which is in
+  # no backup: after a restore it obtains new ones.
+  pilot-proxy:
+    image: caddy:2.11.9@sha256:0c2243efcf437ab7f7a978f1027fcf0d4f9be8a75df27b1b3fbc5dbe0ffa8cf0
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    memswap_limit: 256m
+    pids_limit: 128
+    # Descriptors set, not Docker's default: each client connection holds one, and one more towards the verifier.
+    # 8192 is room for the verifier's 600 and the slow clients the Caddyfile's timeouts cut; 256 MiB of memory is
+    # the proxy's other bound.
+    ulimits:
+      nofile:
+        soft: 8192
+        hard: 8192
+    ports: ["443:443", "80:80"]  # TCP only: HTTP/3 is not offered (Caddyfile)
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - pilot-caddy-data:/data
+      - pilot-caddy-config:/config
+    networks:
+      pilot-edge: {}
+      pilot-inside:
+        ipv4_address: 172.31.250.2
+    depends_on: [pilot-verifier]
+    logging: *logging
+
+networks:
+  # Where visitors arrive: the proxy alone is on it. IPv6 as well as IPv4, so that a visitor's own IPv6 address
+  # reaches the proxy; without it Docker hands every IPv6 connection on from one IPv4 address, and all IPv6
+  # visitors count as one client for the limits that go by network range. (Its name sorts before pilot-inside:
+  # where a container is on two networks, Docker gives it its default route on the first by name.)
+  pilot-edge:
+    enable_ipv6: true
+    # Bridges named for the host's firewall (egress.sh matches br-pilot+): both networks of the stack.
+    driver_opts:
+      com.docker.network.bridge.name: br-pilot-edge
+  # Between the proxy and the verifier: a fixed subnet, so that the proxy has the fixed address the verifier is
+  # told to take the forwarded header from. Not marked internal: the verifier fetches the listed status lists and
+  # posts its alerts from here. No container of any other stack is ever attached to it. Compose cannot say where
+  # its traffic may go: the host's firewall does (deploy/pilot/egress.sh, run by install.sh and restore.sh and at
+  # every boot), for both networks of the stack, the proxy's too: nothing forwarded reaches the link-local range
+  # (169.254.0.0/16, the provider's metadata address among it; fe80::/10 and fd00:ec2::254 in IPv6), and no new
+  # connection from either bridge reaches the host itself. host-check.sh checks each rule. Anything else on the internet it
+  # can still reach: an allowlist of the status hosts and the two webhooks needs a proxy this node does not run.
+  # (The proxy still runs as root inside its container, with every capability dropped but NET_BIND_SERVICE: as
+  # another user it could not bind 80 and 443 under no-new-privileges, and its volumes are root's. Not changed
+  # before it can be tried on a running Caddy.)
+  pilot-inside:
+    driver_opts:
+      com.docker.network.bridge.name: br-pilot-in
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24
+          gateway: 172.31.250.1
+
+volumes:
+  pilot-caddy-data: {}
+  pilot-caddy-config: {}

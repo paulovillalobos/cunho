@@ -1,6 +1,6 @@
 [project]
 name = "cunho"
-version = "0.2.0"
+version = "0.3.0"
 description = "Open-source credential issuer for the EU Digital Identity Wallet"
 license = "AGPL-3.0-only"
 requires-python = ">=3.12"
@@ -26,7 +26,7 @@ requires = ["hatchling>=1.25"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/cunho", "src/cunho_demo"]
+packages = ["src/cunho", "src/cunho_demo", "src/cunho_verifier"]
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.11", "hypothesis>=6.100", "python-pkcs11>=0.7", "boto3>=1.34", "psycopg[binary]>=3.2", "segno>=1.6"]

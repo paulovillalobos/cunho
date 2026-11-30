@@ -1,4 +1,4 @@
-"""Try what Caddy is told on a running Caddy: every answer of the two hosts carries the two headers, once each, and
+"""Try what Caddy is told on a running Caddy: every answer of each host carries the two headers, once each, and
 Caddy writes no line about a request to its log.
 
 Usage: python tools/try_caddy.py [--caddyfile FILE] [--pull] [--keep]
@@ -7,7 +7,7 @@ It starts the Caddy that deploy/compose.yaml pins, with Docker, on deploy/Caddyf
 twice.
 
 By what Caddy itself makes of the file (caddy adapt), which is asked first, of a Caddy that is given the file and no
-network. Each of the two hosts, and each host's errors, pass the two lines that set the headers before anything can
+network. Each host, and each host's errors, pass the two lines that set the headers before anything can
 answer. No other line sets or removes either header. No access log is on; the log leaves out what Caddy's errors and
 its proxy write, where a request was found written; and it is written where it can be read here, above the debug
 level. And the reading holds nothing that this tool has no rule for. Its rules are for what the stack's Caddyfile
@@ -115,11 +115,20 @@ MOUNTS = [
     "- caddy-data:/data",
     "- caddy-config:/config",
 ]
-GIVEN = ["ISSUER_HOST: ${ISSUER_HOST}", "DEMO_HOST: ${DEMO_HOST}"]  # the two names, as the service passes them
+GIVEN = [  # the three names, as the service passes them
+    "ISSUER_HOST: ${ISSUER_HOST}",
+    "DEMO_HOST: ${DEMO_HOST}",
+    "VERIFIER_HOST: ${VERIFIER_HOST}",
+]
 HARMLESS = {"vars"}  # cannot answer, and cannot touch a header of the answer: may come before the two lines
 PATIENCE = 15.0  # how long an answer is waited for, in seconds
 AWAY = (502, 503, 504)  # Caddy's own answers for a service it cannot reach
-PASSED_ON = (("issuer", "/pid/tried"), ("issuer", "/course/tried"), ("demo", "/tried"))  # one path of each service
+PASSED_ON = (  # one path of each service
+    ("issuer", "/pid/tried"),
+    ("issuer", "/course/tried"),
+    ("demo", "/tried"),
+    ("verifier", "/tried"),
+)
 CRL = b"not a CRL: bytes for Caddy to serve, as the stack's first start publishes the real one\n"
 SAID = {"ok": b"the service answered", "missing": b"the service has no such thing", "boom": b"the service failed"}
 LONG = "A" * 33  # longer than Caddy takes for a method name: refused before a host's own lines are reached
@@ -583,7 +592,9 @@ def of(*names: str) -> dict[str, Any]:
 # a line that puts something else under one of them makes Caddy's proxy fail on the request: no answer, and a
 # line of Caddy's own with the client's address. A service's health has no rule: a Caddy that keeps count of a
 # service's failures counts the ones these cases ask for, and answers for the service itself for a while. And a
-# service may be spoken to in plain HTTP alone, with times of Caddy's own to give up at.
+# service may be spoken to in plain HTTP alone, with times of Caddy's own to give up at. A request's body and a
+# service's answer may be taken whole before they are passed on (request_buffers, response_buffers): what goes
+# either way is the same bytes, later.
 ANY = object()
 MATCHED_BY = ("host", "path", "method", "header", "query")
 HANDLERS: dict[str, dict[str, Any]] = {
@@ -592,6 +603,7 @@ HANDLERS: dict[str, dict[str, Any]] = {
     "static_response": {"status_code": a_status, **of("body", "headers", "close", "abort")},
     "rewrite": of("uri", "method", "strip_path_prefix", "strip_path_suffix", "uri_substring", "path_regexp", "query"),
     "vars": {"root": a_text},
+    "request_body": of("max_size"),
     "file_server": {"status_code": a_status, **of("hide", "root", "index_names", "pass_thru", "canonical_uris")},
     "reverse_proxy": {
         "upstreams": [of("dial")],
@@ -603,7 +615,7 @@ HANDLERS: dict[str, dict[str, Any]] = {
             **of("dial_timeout", "response_header_timeout", "read_timeout", "write_timeout"),
             **of("expect_continue_timeout", "dial_fallback_delay"),
         },
-        **of("flush_interval", "rewrite"),
+        **of("flush_interval", "rewrite", "request_buffers", "response_buffers"),
     },
 }
 READING = {
@@ -760,7 +772,7 @@ def unknown(config: Any, hosts: dict[str, str]) -> list[str]:
                 match = route.get("match")
                 alone = isinstance(match, list) and len(match) == 1 and set(match[0]) == {"host"}
                 if not alone or not match[0]["host"] or not set(match[0]["host"]) <= set(names):
-                    found.add(f"a site block that is not for the two hosts alone, among the {what}")
+                    found.add(f"a site block that is not for the hosts alone, among the {what}")
                     continue
                 for name in match[0]["host"]:
                     held[names[name]].append(first(route.get("handle")) == "set")
@@ -810,7 +822,7 @@ def tries(config: Any) -> float:
 
 
 def named(config: Any, hosts: dict[str, str]) -> list[Case]:
-    """A request for every path that Caddy's reading names for one of the two hosts, with the methods named beside
+    """A request for every path that Caddy's reading names for one of the hosts, with the methods named beside
     it, so that a route added later is asked as well. A path is asked for as it is written, a * in it filled in.
     One that cannot be asked for that way (it holds a placeholder, or a character an address does not take) is
     left out: what is known of its answers is what Caddy's reading says."""
@@ -876,10 +888,15 @@ class Case:
     leave: str | None = None  # the client goes: "reading", after the first bytes of the answer, or "waiting" for it
 
 
-def alone(metadata: bytes) -> list[Case]:
-    """With nothing behind Caddy: the two files it serves, its own 404s, and the errors it answers itself."""
+def alone(metadata: bytes, card: bytes) -> list[Case]:
+    """With nothing behind Caddy: the three files it serves, its own 404s, and the errors it answers itself."""
     cases = []
-    for host, path, content in (("issuer", "/crl/iaca.crl", CRL), ("demo", "/vct/course-certificate/1", metadata)):
+    served = (
+        ("issuer", "/crl/iaca.crl", CRL),
+        ("demo", "/vct/course-certificate/1", metadata),
+        ("demo", "/vct/student-card/1", card),
+    )
+    for host, path, content in served:
         cases += [
             Case(host, "GET", path, 200, "a file Caddy serves", body=content),
             Case(host, "HEAD", path, 200, "the same, asked for by its head"),
@@ -891,8 +908,10 @@ def alone(metadata: bytes) -> list[Case]:
         Case("issuer", "GET", "/pid/status/1", AWAY, "a service that is away"),
         Case("issuer", "GET", "/course/status/1", AWAY, "a service that is away"),
         Case("demo", "GET", "/", AWAY, "a service that is away"),
+        Case("verifier", "GET", "/", AWAY, "a service that is away"),
         Case("issuer", LONG, "/no-such-thing", 405, "a method name too long to be one"),
         Case("demo", LONG, "/", 405, "a method name too long to be one"),
+        Case("verifier", LONG, "/", 405, "a method name too long to be one"),
     ]
     return cases
 
@@ -1097,7 +1116,7 @@ def archive(files: dict[str, bytes]) -> bytes:
 
 
 def unchecked() -> ssl.SSLContext:
-    """TLS without a look at the certificate: Caddy signs for the run's two names with an authority it makes for
+    """TLS without a look at the certificate: Caddy signs for the run's names with an authority it makes for
     itself. HTTP/1.1 is all that is offered."""
     context = ssl.create_default_context()
     context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
@@ -1193,10 +1212,14 @@ class Rig:
         self.image, self.files, self.keep = image, files, keep
         tag = secrets.token_hex(4)
         self.name = f"try-caddy-{tag}"
-        self.hosts = {"issuer": f"issuer-{tag}.localhost", "demo": f"demo-{tag}.localhost"}
+        self.hosts = {
+            "issuer": f"issuer-{tag}.localhost",
+            "demo": f"demo-{tag}.localhost",
+            "verifier": f"verifier-{tag}.localhost",
+        }
         self.caddy, self.stand_in, self.reader = (f"{self.name}-{part}" for part in ("caddy", "service", "reading"))
         self.label = ("--label", f"cunho.try-caddy={self.name}")
-        self.named = ("-e", f"ISSUER_HOST={self.hosts['issuer']}", "-e", f"DEMO_HOST={self.hosts['demo']}")
+        self.named = tuple(part for name, host in self.hosts.items() for part in ("-e", f"{name.upper()}_HOST={host}"))
         self.proof = f"{self.name}: a line that try_caddy.py wrote, to see that this log is read"
         self.started: list[str] = []
         self.port: int  # the one Docker publishes Caddy at, known once Caddy is started
@@ -1278,7 +1301,7 @@ class Rig:
 
     def adapted(self) -> Any:
         """What Caddy makes of the Caddyfile, as it prints it. It is asked of a Caddy of the same image that is
-        given the file where the stack mounts it and the two names, starts no server and has no network. So the
+        given the file where the stack mounts it and the names, starts no server and has no network. So the
         reading is known before the Caddy of the run is started, and that one finds every name it will look for
         already held."""
         read = "cat > /etc/caddy/Caddyfile && exec caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile"
@@ -1393,9 +1416,10 @@ def count(number: int, one: str, more: str) -> str:
 
 def tried(caddyfile: Path, pull: bool, keep: bool) -> int:
     type_metadata = ROOT / "demo" / "metadata" / "course" / "type_metadata" / "course-certificate-1.json"
+    card_metadata = ROOT / "demo" / "metadata" / "course" / "type_metadata" / "student-card-1.json"
     try:
         composed, as_it_is = (ROOT / "deploy" / "compose.yaml").read_bytes(), caddyfile.read_bytes()
-        metadata = type_metadata.read_bytes()
+        metadata, card = type_metadata.read_bytes(), card_metadata.read_bytes()
     except OSError as reason:
         raise CannotTry(f"a file it needs could not be read: {reason}") from None
     for name, raw in (("deploy/compose.yaml", composed), (str(caddyfile), as_it_is)):
@@ -1430,9 +1454,11 @@ def tried(caddyfile: Path, pull: bool, keep: bool) -> int:
         "etc/caddy/Caddyfile": as_it_is,
         "srv/public/iaca.crl": CRL,
         "srv/type_metadata/course-certificate-1.json": metadata,
+        "srv/type_metadata/student-card-1.json": card,
     }
     with Rig(image, files, keep) as rig:
-        print(f"Caddy {image}\non {caddyfile}\nas {rig.hosts['issuer']} and {rig.hosts['demo']}\n", flush=True)
+        hosts = ", ".join(rig.hosts.values())
+        print(f"Caddy {image}\non {caddyfile}\nas {hosts}\n", flush=True)
         config = rig.adapted()
         try:
             if any("h1" not in server.get("protocols", ["h1"]) for server in servers(config).values()):
@@ -1460,7 +1486,7 @@ def tried(caddyfile: Path, pull: bool, keep: bool) -> int:
         rig.start()
         before = rig.quiet_log()
         print("nothing behind Caddy", flush=True)
-        lost, off = run(rig, alone(metadata) + every_path)
+        lost, off = run(rig, alone(metadata, card) + every_path)
         if where:
             rig.put_a_service_behind(where)
         print("a service behind Caddy", flush=True)

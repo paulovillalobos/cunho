@@ -1,0 +1,8 @@
+# Named in OnFailure= of the pilot's own units, on both hosts: the failed unit is told to the alert channels.
+[Unit]
+Description=Tell the alert channels that %i failed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cunho-unit-failed %i
+TimeoutStartSec=60

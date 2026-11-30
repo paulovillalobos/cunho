@@ -63,7 +63,12 @@ def signals_as_at_a_terminal() -> Iterator[None]:
 
 
 IMAGE = "caddy@sha256:" + "0" * 64
-HOSTS = {"issuer": "issuer-0a1b2c3d.localhost", "demo": "demo-0a1b2c3d.localhost"}
+HOSTS = {
+    "issuer": "issuer-0a1b2c3d.localhost",
+    "demo": "demo-0a1b2c3d.localhost",
+    # Shorter than the others: Caddy orders sites by the length of their name, so this one comes last.
+    "verifier": "vf-0a1b2c3d.localhost",
+}
 BOTH = (("Strict-Transport-Security", "max-age=31536000"), ("X-Content-Type-Options", "nosniff"))
 
 # Lines as Caddy 2.11.9 wrote them, with the addresses of a test network: one of the two kinds the Caddyfile leaves
@@ -144,7 +149,7 @@ SHARED = 'x-logging: &logging\n  driver: json-file\n  options:\n    max-size: 10
 def test_what_caddy_is_told_is_the_caddyfile_and_the_service_that_starts_it() -> None:
     told = TRY.told("{\n\t# why\n\tadmin off\n}\n", COMPOSE)
     own = TRY.said(TRY.block(COMPOSE, "caddy:", "  "))
-    assert own.startswith("    image: caddy:") and own.endswith("    depends_on: [demo]\n")
+    assert own.startswith("    image: caddy:") and own.endswith("    depends_on: [demo, verifier]\n")
     # With the service's own lines, what it takes by an alias: the block that `logging: *logging` stands for.
     assert told == {TRY.CADDYFILE: "{\n\tadmin off\n}\n", TRY.SERVICE: own + SHARED}
     one, other = TRY.digests("a\n", COMPOSE), TRY.digests("b\n", COMPOSE)
@@ -411,7 +416,7 @@ def test_how_the_container_is_bounded_and_named_changes_nothing_of_what_is_tried
 
 
 def test_the_mounts_may_be_the_last_thing_the_service_says() -> None:
-    last = "    networks: [internal, edge]\n    logging: *logging\n    depends_on: [demo]\n"
+    last = "    networks: [internal, edge]\n    logging: *logging\n    depends_on: [demo, verifier]\n"
     assert TRY.service(changed(last, "")) == TRY.service(COMPOSE)
 
 
@@ -702,7 +707,7 @@ def test_a_line_of_the_compose_file_left_open_at_its_end_is_refused(more: str, w
         told = int(found.split("line ")[1].split()[0])
         first = file.split("\n").index(more.split("\n")[0]) + 1
         assert first <= told < first + more.count("\n"), "the line it names is one of those put in"
-    hidden = changed("    depends_on: [demo]\n", "    depends_on: [demo]\n" + more)
+    hidden = changed("    depends_on: [demo, verifier]\n", "    depends_on: [demo, verifier]\n" + more)
     assert TRY.misread(hidden) is not None
     if "backslash" not in why:  # after a quote that a backslash keeps open, the command is text for YAML
         assert "command" not in TRY.block(hidden, "caddy:", "  "), "which is what the line at the left did"
@@ -743,7 +748,10 @@ def test_the_lines_of_a_block_of_text_are_text_whatever_they_hold() -> None:
     number = after.split("\n").index('      interval: "30s') + 1
     assert TRY.misread(after) == f"line {number} {OPEN}"
     # And in a comment anything may stand, as in the Caddyfile: a backslash, a quote alone, a bracket.
-    noted = changed("    depends_on: [demo]\n", '    depends_on: [demo]\n    # C:\\caddy, "quoted, [and so on\n\n')
+    noted = changed(
+        "    depends_on: [demo, verifier]\n",
+        '    depends_on: [demo, verifier]\n    # C:\\caddy, "quoted, [and so on\n\n',
+    )
     assert TRY.misread(noted) is None
     last = "    depends_on: [cunho-pid, cunho-course]\n"
     folded = changed(last, f"{last}    labels:\n      - >-  # folded\n        a 'b\n")
@@ -782,10 +790,14 @@ def test_a_block_of_text_in_the_caddy_service_is_refused(more: str) -> None:
     """Inside a text a line that begins with a # is text for Compose, and a blank line is a line break. What is
     held of the service is its lines without comments and blank lines, so neither would be held: two files that
     Compose reads differently would say the same here."""
-    for after in ("  caddy:\n", "    cap_add: [NET_BIND_SERVICE]\n", "    depends_on: [demo]\n"):  # first to last
+    for after in (
+        "  caddy:\n",
+        "    cap_add: [NET_BIND_SERVICE]\n",
+        "    depends_on: [demo, verifier]\n",
+    ):  # first to last
         assert TRY.misread(changed(after, after + more)) == IN_TEXT
     # And that is why: with the lines of the text that look like comments taken out, the service says the same.
-    last = "    depends_on: [demo]\n"
+    last = "    depends_on: [demo, verifier]\n"
     one = changed(last, last + "    container_name: |\n      a\n      # b\n\n      c\n")
     other = changed(last, last + "    container_name: |\n      a\n      c\n")
     assert TRY.told("", one)[TRY.SERVICE] == TRY.told("", other)[TRY.SERVICE]
@@ -811,7 +823,7 @@ ADD = "    cap_add: [NET_BIND_SERVICE]\n"  # a line of the caddy service, and of
         (ADD, f"{ADD}\n    # a note\n\n", None),
         (ADD, f"{ADD}      # a note, further in\n", None),
         (ADD, f"{ADD}\n      # a note, further in\n\n# and one at the left\n", None),
-        ("    depends_on: [demo]\n", "    depends_on: [demo]\n\n\n", None),
+        ("    depends_on: [demo, verifier]\n", "    depends_on: [demo, verifier]\n\n\n", None),
         # Lines that go on with a value and have no blank line among them are held as the lines they are.
         (ADD, f"{ADD}    container_name: caddy\n      x\n      y\n", None),
         (ADD, f"{ADD}    container_name: caddy\n\n      x#1\n", BETWEEN),  # which is no comment
@@ -867,8 +879,8 @@ THEIRS = "the block that *logging stands for"
         ("    logging: *logging\n", "    logging: &mine *logging\n", NO_ALIAS + "logging: &mine *logging"),
         (ADD, f"{ADD}    container_name: a*b\n", NO_ALIAS + "container_name: a*b"),
         (
-            "    depends_on: [demo]\n",
-            "    depends_on: [demo]\n    container_name: a*b\n",
+            "    depends_on: [demo, verifier]\n",
+            "    depends_on: [demo, verifier]\n    container_name: a*b\n",
             NO_ALIAS + "container_name: a*b",
         ),
         # An alias that stands for no block of its own at the top, or for more than one.
@@ -985,24 +997,33 @@ def errors_of(host: str) -> Any:
 
 
 def reading() -> Any:
-    """What Caddy 2.11.9 makes of the stack's Caddyfile: what `caddy adapt` gave for it with these two host names."""
+    """What Caddy 2.11.9 makes of the stack's Caddyfile: what `caddy adapt` gave for it with these three host names."""
     issuers, servers = "/.well-known/openid-credential-issuer", "/.well-known/oauth-authorization-server"
     issuer = site(
         HOSTS["issuer"],
-        handle(["/pid/admin", "/pid/admin/*", "/course/admin", "/course/admin/*"], "group9", respond(404)),
-        served("/crl/iaca.crl", "group9", "/srv/public", "/iaca.crl", "application/pkix-crl", "group2"),
-        handle(["/pid", "/pid/*", f"{issuers}/pid", f"{servers}/pid"], "group9", proxy("cunho-pid:8000")),
+        handle(["/pid/admin", "/pid/admin/*", "/course/admin", "/course/admin/*"], "group12", respond(404)),
+        served("/crl/iaca.crl", "group12", "/srv/public", "/iaca.crl", "application/pkix-crl", "group2"),
+        handle(["/pid", "/pid/*", f"{issuers}/pid", f"{servers}/pid"], "group12", proxy("cunho-pid:8000")),
         handle(
-            ["/course", "/course/*", f"{issuers}/course", f"{servers}/course"], "group9", proxy("cunho-course:8000")
+            ["/course", "/course/*", f"{issuers}/course", f"{servers}/course"], "group12", proxy("cunho-course:8000")
         ),
-        handle(None, "group9", respond(404)),
+        handle(None, "group12", respond(404)),
     )
     metadata = ("/srv/type_metadata", "/course-certificate-1.json", "application/json")
+    card = ("/srv/type_metadata", "/student-card-1.json", "application/json")
     demo = site(
         HOSTS["demo"],
-        served("/vct/course-certificate/1", "group11", *metadata, "group7"),
-        handle(None, "group11", proxy("demo:8000")),
+        served("/vct/course-certificate/1", "group14", *metadata, "group7"),
+        served("/vct/student-card/1", "group14", *card, "group8"),
+        handle(None, "group14", proxy("demo:8000")),
     )
+    # A site with one handle block: Caddy puts its lines and the block in one route, with no group.
+    only = {"handler": "subroute", "routes": [{"handle": [proxy("verifier:8000")]}]}
+    verifier = {
+        "match": [{"host": [HOSTS["verifier"]]}],
+        "handle": [{"handler": "subroute", "routes": [{"handle": [*lines(), only]}]}],
+        "terminal": True,
+    }
     sizes = ("128_GCM_SHA256", "256_GCM_SHA384")
     policy = {
         "match": {"sni": list(HOSTS.values())},
@@ -1015,8 +1036,8 @@ def reading() -> Any:
         "read_timeout": 30000000000,
         "read_header_timeout": 10000000000,
         "idle_timeout": 120000000000,
-        "routes": [issuer, demo],
-        "errors": {"routes": [errors_of(HOSTS["issuer"]), errors_of(HOSTS["demo"])]},
+        "routes": [issuer, demo, verifier],
+        "errors": {"routes": [errors_of(HOSTS[host]) for host in ("issuer", "demo", "verifier")]},
         "tls_connection_policies": [policy, {}],
         "protocols": ["h1", "h2"],
     }
@@ -1053,21 +1074,22 @@ def departing(change: Callable[[Any], Any]) -> list[str]:
     return found
 
 
-ISSUER, DEMO = 0, 1
+ISSUER, DEMO, VERIFIER = 0, 1, 2
 ANSWERS_OF_THE_ISSUER = "the answers of the issuer host do not pass the two headers' lines before all else"
 ANSWERS_OF_THE_DEMO = "the answers of the demo host do not pass the two headers' lines before all else"
 ERRORS_OF_THE_ISSUER = "the errors of the issuer host do not pass the two headers' lines before all else"
 ERRORS_OF_THE_DEMO = "the errors of the demo host do not pass the two headers' lines before all else"
+ERRORS_OF_THE_VERIFIER = "the errors of the verifier host do not pass the two headers' lines before all else"
 ANOTHER_LINE = "another line sets or removes one of the two headers"
 NOT_LEFT_OUT = "the log default does not leave out http.handlers.reverse_proxy and http.log.error"
-NOT_THE_TWO = "a site block that is not for the two hosts alone, among the answers"
+NOT_THE_TWO = "a site block that is not for the hosts alone, among the answers"
 
 
 def test_the_stacks_reading_is_known_to_hold() -> None:
     config = reading()
     assert TRY.unknown(config, HOSTS) == []
     assert TRY.access_log(config) is False
-    assert TRY.upstreams(config) == [("cunho-course", 8000), ("cunho-pid", 8000), ("demo", 8000)]
+    assert TRY.upstreams(config) == [("cunho-course", 8000), ("cunho-pid", 8000), ("demo", 8000), ("verifier", 8000)]
 
 
 def a_header(response: Any) -> Callable[[Any], Any]:
@@ -1159,7 +1181,7 @@ def status_is(*statuses: int) -> Any:
             ["(the handler encode), for which this tool has no rule"],
         ),
         (
-            lambda c: routes_of(c, DEMO)[2]["handle"][0]["routes"][0]["handle"][0].update(
+            lambda c: routes_of(c, DEMO)[3]["handle"][0]["routes"][0]["handle"][0].update(
                 handle_response=[{"routes": [{"handle": [{"handler": "copy_response"}]}]}]
             ),
             ["handle_response[0].routes[0].handle[0] (the handler copy_response), for which this tool has no rule"],
@@ -1363,7 +1385,7 @@ def status_is(*statuses: int) -> Any:
         ),
         (lambda c: server_of(c)["routes"][DEMO]["match"][0].update(host=[]), [NOT_THE_TWO, ANSWERS_OF_THE_DEMO]),
         # The errors of a host.
-        (lambda c: server_of(c).pop("errors"), [ERRORS_OF_THE_DEMO, ERRORS_OF_THE_ISSUER]),
+        (lambda c: server_of(c).pop("errors"), [ERRORS_OF_THE_DEMO, ERRORS_OF_THE_ISSUER, ERRORS_OF_THE_VERIFIER]),
         (lambda c: server_of(c)["errors"]["routes"].pop(ISSUER), [ERRORS_OF_THE_ISSUER]),
         (
             lambda c: errors_in(c, DEMO)[0].update(match=status_is(502, 503, 504)),
@@ -1380,7 +1402,7 @@ def status_is(*statuses: int) -> Any:
         ),
         (
             lambda c: server_of(c)["errors"]["routes"].append(errors_of("www." + HOSTS["demo"])),
-            ["a site block that is not for the two hosts alone, among the errors"],
+            ["a site block that is not for the hosts alone, among the errors"],
         ),
     ],
 )
@@ -1480,8 +1502,8 @@ def test_a_log_takes_a_logger_by_the_longest_name_that_stands_for_it(log: Any, t
 
 
 def a_proxy(config: Any) -> Any:
-    """The handler that passes the demo host's requests on."""
-    return routes_of(config, DEMO)[2]["handle"][0]["routes"][0]["handle"][0]
+    """The handler that passes the demo host's requests on (after its two files' routes)."""
+    return routes_of(config, DEMO)[3]["handle"][0]["routes"][0]["handle"][0]
 
 
 SERVER = "apps.http.servers.srv0"
@@ -1511,41 +1533,41 @@ BLOCK = f"{SERVER}.routes[1].handle[0].routes"  # the routes inside the demo hos
         # A service spoken to in another way, and other things said of passing a request on.
         (
             lambda c: a_proxy(c).update(transport={"protocol": "fastcgi"}),
-            f"{BLOCK}[2].handle[0].routes[0].handle[0].transport.protocol "
+            f"{BLOCK}[3].handle[0].routes[0].handle[0].transport.protocol "
             "(a way of speaking to a service that is not plain HTTP)",
         ),
         (
             lambda c: a_proxy(c).update(transport={"protocol": "http", "tls": {}}),
-            f"{BLOCK}[2].handle[0].routes[0].handle[0].transport.tls",
+            f"{BLOCK}[3].handle[0].routes[0].handle[0].transport.tls",
         ),
         (
             lambda c: a_proxy(c).update(transport={"protocol": "http", "forward_proxy_url": "http://proxy.example"}),
-            f"{BLOCK}[2].handle[0].routes[0].handle[0].transport.forward_proxy_url",
+            f"{BLOCK}[3].handle[0].routes[0].handle[0].transport.forward_proxy_url",
         ),
         (
             lambda c: a_proxy(c).update(transport={"protocol": "http", "resolver": {"addresses": ["192.0.2.53"]}}),
-            f"{BLOCK}[2].handle[0].routes[0].handle[0].transport.resolver",
+            f"{BLOCK}[3].handle[0].routes[0].handle[0].transport.resolver",
         ),
         (
             lambda c: a_proxy(c).update(trusted_proxies=["10.0.0.0/8"]),
-            f"{BLOCK}[2].handle[0].routes[0].handle[0].trusted_proxies",
+            f"{BLOCK}[3].handle[0].routes[0].handle[0].trusted_proxies",
         ),
         (
             lambda c: a_proxy(c)["upstreams"][0].update(max_requests=1),
-            f"{BLOCK}[2].handle[0].routes[0].handle[0].upstreams[0].max_requests",
+            f"{BLOCK}[3].handle[0].routes[0].handle[0].upstreams[0].max_requests",
         ),
         (
             lambda c: a_proxy(c).update(load_balancing={"retry_match": [{"method": ["POST"]}]}),
-            f"{BLOCK}[2].handle[0].routes[0].handle[0].load_balancing.retry_match",
+            f"{BLOCK}[3].handle[0].routes[0].handle[0].load_balancing.retry_match",
         ),
         (
             lambda c: a_proxy(c).update(dynamic_upstreams={"source": "a"}, upstreams=[]),
-            f"{BLOCK}[2].handle[0].routes[0].handle[0].dynamic_upstreams",
+            f"{BLOCK}[3].handle[0].routes[0].handle[0].dynamic_upstreams",
         ),
         # A service's health: a Caddy that keeps count of failures counts the ones the cases ask for.
         (
             lambda c: a_proxy(c).update(health_checks={"active": {"uri": "/ok"}, "passive": {"fail_duration": 30}}),
-            f"{BLOCK}[2].handle[0].routes[0].handle[0].health_checks",
+            f"{BLOCK}[3].handle[0].routes[0].handle[0].health_checks",
         ),
         # A name Caddy keeps what it knows of a request under, given another kind of value: its proxy then fails.
         (
@@ -1594,7 +1616,7 @@ BLOCK = f"{SERVER}.routes[1].handle[0].routes"  # the routes inside the demo hos
         ),
         (
             lambda c: a_proxy(c).update(handle_response=[{"status_code": "{http.reverse_proxy.header.X-Status}"}]),
-            f"{BLOCK}[2].handle[0].routes[0].handle[0].handle_response[0].status_code "
+            f"{BLOCK}[3].handle[0].routes[0].handle[0].handle_response[0].status_code "
             "(a status that is not a fixed one)",
         ),
         # The TLS policy, the server, the log, and what stands beside the web server.
@@ -1736,9 +1758,11 @@ def test_the_rules_are_for_these_parts_of_a_reading_and_for_no_others() -> None:
         "static_response": ["abort", "body", "close", "headers", "status_code"],
         "rewrite": ["method", "path_regexp", "query", "strip_path_prefix", "strip_path_suffix", "uri", "uri_substring"],
         "vars": ["root"],
+        "request_body": ["max_size"],
         "file_server": ["canonical_uris", "hide", "index_names", "pass_thru", "root", "status_code"],
         "reverse_proxy": [
-            *("flush_interval", "handle_response", "headers", "load_balancing", "rewrite", "transport", "upstreams"),
+            *("flush_interval", "handle_response", "headers", "load_balancing", "request_buffers", "response_buffers"),
+            *("rewrite", "transport", "upstreams"),
         ],
     }
     proxy_rules = TRY.HANDLERS["reverse_proxy"]
@@ -1837,7 +1861,7 @@ def test_an_access_log_is_on_when_a_server_has_a_part_for_its_logs() -> None:
 )
 def test_a_service_that_no_stand_in_can_be_put_at_cannot_be_tried(dial: str) -> None:
     config = reading()
-    routes_of(config, DEMO)[2]["handle"][0]["routes"][0]["handle"][0]["upstreams"] = [{"dial": dial}] if dial else [{}]
+    routes_of(config, DEMO)[3]["handle"][0]["routes"][0]["handle"][0]["upstreams"] = [{"dial": dial}] if dial else [{}]
     named = dial or "a service it does not name by a name and a port"
     with pytest.raises(TRY.CannotTry) as refused:
         TRY.upstreams(config)
@@ -1859,6 +1883,7 @@ def test_every_service_the_caddyfile_passes_on_to_gets_a_stand_in() -> None:
         ("demo", 8000),
         ("high", 65535),
         ("low", 1),
+        ("verifier", 8000),
         ("verifier.internal", 8443),
     ]
 
@@ -1904,14 +1929,15 @@ def test_how_long_caddy_tries_a_service_that_is_away_is_read_off_its_reading() -
 
 def test_a_proxy_that_names_no_service_at_all_gets_no_stand_in() -> None:
     config = reading()
-    routes_of(config, DEMO)[2]["handle"][0]["routes"][0]["handle"] = [{"handler": "reverse_proxy"}]
-    assert TRY.upstreams(config) == [("cunho-course", 8000), ("cunho-pid", 8000)]
+    routes_of(config, DEMO)[3]["handle"][0]["routes"][0]["handle"] = [{"handler": "reverse_proxy"}]
+    assert TRY.upstreams(config) == [("cunho-course", 8000), ("cunho-pid", 8000), ("verifier", 8000)]
 
 
 def test_every_path_caddy_reads_out_of_the_caddyfile_is_asked() -> None:
     cases = TRY.named(reading(), HOSTS)
     assert [(c.host, c.method, c.path) for c in cases] == [
         ("demo", "GET", "/vct/course-certificate/1"),
+        ("demo", "GET", "/vct/student-card/1"),
         ("issuer", "GET", "/.well-known/oauth-authorization-server/course"),
         ("issuer", "GET", "/.well-known/oauth-authorization-server/pid"),
         ("issuer", "GET", "/.well-known/openid-credential-issuer/course"),
@@ -1949,7 +1975,8 @@ def test_a_matcher_with_a_word_of_the_readings_own_for_a_name_is_read_as_a_match
     routes_of(config, DEMO).insert(1, {"match": [{"path": ["/odd"], **odd}], "handle": [respond(200)]})
     assert TRY.unknown(config, HOSTS) == []
     assert TRY.upstreams(config) == TRY.upstreams(reading())
-    assert [c.path for c in TRY.named(config, HOSTS) if c.host == "demo"] == ["/odd", "/vct/course-certificate/1"]
+    named = [c.path for c in TRY.named(config, HOSTS) if c.host == "demo"]
+    assert named == ["/odd", "/vct/course-certificate/1", "/vct/student-card/1"]
 
 
 def test_a_path_is_asked_for_as_it_can_be_and_left_out_when_it_cannot() -> None:
@@ -1967,6 +1994,7 @@ def test_a_path_is_asked_for_as_it_can_be_and_left_out_when_it_cannot() -> None:
     asked = {(c.method, c.path) for c in TRY.named(config, HOSTS) if c.host == "demo"}
     assert asked == {
         ("GET", "/vct/course-certificate/1"),
+        ("GET", "/vct/student-card/1"),
         ("GET", "/tried.css"),  # an address begins with a /
         ("POST", "/tried.css"),
         ("GET", "/a/tried/b"),
@@ -2157,28 +2185,38 @@ def test_a_log_that_no_longer_begins_as_it_did_is_no_log_to_judge_by(after: tupl
 def test_the_cases_are_those_the_review_tried() -> None:
     asked, away = TRY.Case, (502, 503, 504)
     again = ("the same, asked for by its head", "the same, asked for with another method")
-    assert TRY.alone(b"the metadata") == [
+    assert TRY.alone(b"the metadata", b"the card") == [
         asked("issuer", "GET", "/crl/iaca.crl", 200, "a file Caddy serves", body=TRY.CRL),
         asked("issuer", "HEAD", "/crl/iaca.crl", 200, again[0]),
         asked("issuer", "POST", "/crl/iaca.crl", 405, again[1], allow="GET, HEAD"),
         asked("demo", "GET", "/vct/course-certificate/1", 200, "a file Caddy serves", body=b"the metadata"),
         asked("demo", "HEAD", "/vct/course-certificate/1", 200, again[0]),
         asked("demo", "POST", "/vct/course-certificate/1", 405, again[1], allow="GET, HEAD"),
+        asked("demo", "GET", "/vct/student-card/1", 200, "a file Caddy serves", body=b"the card"),
+        asked("demo", "HEAD", "/vct/student-card/1", 200, again[0]),
+        asked("demo", "POST", "/vct/student-card/1", 405, again[1], allow="GET, HEAD"),
         asked("issuer", "GET", "/no-such-thing", 404, "a path no rule knows"),
         asked("issuer", "GET", "/pid/admin/offers", 404, "the operator API, which stays inside"),
         asked("issuer", "GET", "/pid/status/1", away, "a service that is away"),
         asked("issuer", "GET", "/course/status/1", away, "a service that is away"),
         asked("demo", "GET", "/", away, "a service that is away"),
+        asked("verifier", "GET", "/", away, "a service that is away"),
         asked("issuer", "A" * 33, "/no-such-thing", 405, "a method name too long to be one"),
         asked("demo", "A" * 33, "/", 405, "a method name too long to be one"),
+        asked("verifier", "A" * 33, "/", 405, "a method name too long to be one"),
     ]
-    # Behind Caddy, each of the three services is asked for an answer of its own, to a GET and to a POST, for a
+    # Behind Caddy, each of the four services is asked for an answer of its own, to a GET and to a POST, for a
     # 404 and for an error of its own. Which of them the stand-in gives, a header of the request says.
     behind = TRY.behind()
     said = (b"the service answered", b"the service has no such thing", b"the service failed")
-    assert behind[:12] == [
+    assert behind[:16] == [
         made
-        for host, path in (("issuer", "/pid/tried"), ("issuer", "/course/tried"), ("demo", "/tried"))
+        for host, path in (
+            ("issuer", "/pid/tried"),
+            ("issuer", "/course/tried"),
+            ("demo", "/tried"),
+            ("verifier", "/tried"),
+        )
         for made in (
             asked(host, "GET", path, 200, "a service's own answer", body=said[0]),
             asked(host, "POST", path, 200, "the same, to a POST", body=said[0]),
@@ -2187,7 +2225,7 @@ def test_the_cases_are_those_the_review_tried() -> None:
         )
     ]
     one = ("issuer", "GET", "/pid/tried")
-    assert behind[12:] == [
+    assert behind[16:] == [
         asked(*one, 200, "a service that switches protocols unasked", body=b"", stand_in="switch"),
         asked(*one, 200, "the same, with no word of what it switches to", body=b"", stand_in="bare"),
         asked(*one, 200, "an answer the service cuts short", stand_in="cut"),
@@ -2888,7 +2926,8 @@ def test_a_run_starts_one_caddy_on_the_loopback_and_removes_what_it_started(dock
         assert docker.first_words() == ["network create", "create", "cp", "start", "port"]
         assert rig.port == 49153
         tag = rig.name.removeprefix("try-caddy-")
-        assert len(tag) == 8 and rig.hosts == {"issuer": f"issuer-{tag}.localhost", "demo": f"demo-{tag}.localhost"}
+        names = {"issuer": f"issuer-{tag}.localhost", "demo": f"demo-{tag}.localhost"}
+        assert len(tag) == 8 and rig.hosts == {**names, "verifier": f"verifier-{tag}.localhost"}
         label = ("--label", f"cunho.try-caddy={rig.name}")
         assert docker.ran[0] == ("network", "create", *label, rig.name)
         assert docker.ran[1] == (
@@ -2897,6 +2936,7 @@ def test_a_run_starts_one_caddy_on_the_loopback_and_removes_what_it_started(dock
             *("--log-driver", "json-file"),  # where docker logs reads it, whatever this Docker keeps logs in
             *label,
             *("-e", f"ISSUER_HOST={rig.hosts['issuer']}", "-e", f"DEMO_HOST={rig.hosts['demo']}"),
+            *("-e", f"VERIFIER_HOST={rig.hosts['verifier']}"),
             IMAGE,  # and nothing of this machine mounted, nothing fetched
         )
         assert docker.ran[2] == ("cp", "-", f"{rig.name}-caddy:/") and docker.how[2]["data"] == TRY.archive(FILES)
@@ -3114,7 +3154,7 @@ def test_a_caddy_that_stops_or_greets_nobody_cannot_be_tried(docker: Docker, mon
     assert docker.first_words()[-4:] == REMOVED
 
 
-def test_caddy_is_waited_for_until_it_greets_under_both_names(docker: Docker, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_caddy_is_waited_for_until_it_greets_under_every_name(docker: Docker, monkeypatch: pytest.MonkeyPatch) -> None:
     tried: list[tuple[int, str]] = []
 
     def at_the_third_try(port: int, name: str) -> bool:
@@ -3125,8 +3165,8 @@ def test_caddy_is_waited_for_until_it_greets_under_both_names(docker: Docker, mo
     with TRY.Rig(IMAGE, FILES) as rig:
         start = docker.clock.now
         rig.start()
-        assert tried == [(49153, rig.hosts["issuer"])] * 3 + [(49153, rig.hosts["demo"])] * 3
-        assert 1.2 <= docker.clock.now - start < 1.6, "a moment between two tries, four times, and no longer"
+        assert tried == [(49153, rig.hosts[host]) for host in ("issuer", "demo", "verifier") for _ in range(3)]
+        assert 1.8 <= docker.clock.now - start < 2.4, "a moment between two tries, six times, and no longer"
 
 
 def test_caddys_reading_is_asked_of_a_caddy_that_has_the_file_and_no_network(docker: Docker) -> None:
@@ -3138,6 +3178,7 @@ def test_caddys_reading_is_asked_of_a_caddy_that_has_the_file_and_no_network(doc
             *("run", "--rm", "-i", "--network", "none", "--name", f"{rig.name}-reading"),
             *("--label", f"cunho.try-caddy={rig.name}"),
             *("-e", f"ISSUER_HOST={rig.hosts['issuer']}", "-e", f"DEMO_HOST={rig.hosts['demo']}"),
+            *("-e", f"VERIFIER_HOST={rig.hosts['verifier']}"),
             *("--entrypoint", "sh", IMAGE, "-c", read),  # it starts no server
         )
         assert docker.how[-1]["data"] == FILES["etc/caddy/Caddyfile"], "the file as it is, where the stack mounts it"
@@ -3236,7 +3277,7 @@ def test_the_stand_in_is_started_where_the_names_are_held_at_every_port(
     docker: Docker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     asked: list[tuple[int, str, str]] = []
-    statuses = iter([502, 503, 504, 200, None, 200])  # away three times, there, unreadable once, there
+    statuses = iter([502, 503, 504, 200, None, 200, 200])  # away three times, there, unreadable once, there, there
 
     def played(port: int, name: str, asked_for: Any, wait: float = 15.0) -> Any:
         asked.append((port, name, asked_for.path))
@@ -3273,12 +3314,13 @@ def test_the_stand_in_is_started_where_the_names_are_held_at_every_port(
             (*ask_it, "http://demo:8000/"),
             (*ask_it, "http://demo:8000/"),
         ]
-        # Then Caddy is asked until it passes a request on, for each of the three services.
-        issuer, demo = rig.hosts["issuer"], rig.hosts["demo"]
+        # Then Caddy is asked until it passes a request on, for each of the four services.
+        issuer, demo, verifier = rig.hosts["issuer"], rig.hosts["demo"], rig.hosts["verifier"]
         assert asked == [
             *[(49153, issuer, "/pid/tried")] * 4,  # away three times, then there
             (49153, issuer, "/course/tried"),
             (49153, demo, "/tried"),
+            (49153, verifier, "/tried"),
         ]
         # Three times the stand-in was not there yet and three times Caddy did not pass on: a moment after each.
         assert 2.4 <= waited < 3.0
@@ -3495,15 +3537,19 @@ def test_when_everything_holds_it_says_so_and_prints_the_digests(a_run: Run) -> 
     assert "which is not deploy/Caddyfile" not in a_run.out
     # Caddy ran on the Caddyfile as it is on disk, with the two files it serves beside it.
     assert a_run.files[0]["etc/caddy/Caddyfile"] == (ROOT / "deploy" / "Caddyfile").read_bytes()
-    served_too = ["srv/public/iaca.crl", "srv/type_metadata/course-certificate-1.json"]
+    served_too = [
+        "srv/public/iaca.crl",
+        "srv/type_metadata/course-certificate-1.json",
+        "srv/type_metadata/student-card-1.json",
+    ]
     assert sorted(a_run.files[0]) == ["etc/caddy/Caddyfile", *served_too]
     # Everything was asked: the cases, and every path Caddy's reading names, without and with a service behind.
     named = len(TRY.named(reading(), HOSTS))
-    assert len(a_run.asked) == len(TRY.alone(b"")) + len(TRY.behind()) + 2 * named
+    assert len(a_run.asked) == len(TRY.alone(b"", b"")) + len(TRY.behind()) + 2 * named
     assert [asked.path for asked in a_run.asked].count("/.well-known/openid-credential-issuer/pid") == 2
     assert a_run.out.count("a path the Caddyfile names") == 2 * named
     assert a_run.out.index("nothing behind Caddy") < a_run.out.index("a service behind Caddy")
-    assert a_run.behind == [[("cunho-course", 8000), ("cunho-pid", 8000), ("demo", 8000)]]
+    assert a_run.behind == [[("cunho-course", 8000), ("cunho-pid", 8000), ("demo", 8000), ("verifier", 8000)]]
     assert a_run.poked == [49153], "and a client that speaks no TLS came by"
     assert a_run.asked_before_the_log == 0, "the log is read before the first thing is asked"
     assert a_run.held == a_run.behind, "every name is held inside the run, and the stand-in answers under each"
@@ -3512,14 +3558,14 @@ def test_when_everything_holds_it_says_so_and_prints_the_digests(a_run: Run) -> 
         ("the names are held", 0),  # and those before Caddy is started too, so that it looks for none outside the run
         ("Caddy is started", 0),
         ("the log is read for the first time", 0),
-        ("a service is put behind", len(TRY.alone(b"")) + len(TRY.named(reading(), HOSTS))),
+        ("a service is put behind", len(TRY.alone(b"", b"")) + len(TRY.named(reading(), HOSTS))),
     ]
     assert a_run.entered == a_run.left == 1, "one Caddy, and it is removed at the end of a run that went well"
-    assert a_run.asked_before_the_stand_in == len(TRY.alone(b"")) + named, "nothing stands behind Caddy at first"
+    assert a_run.asked_before_the_stand_in == len(TRY.alone(b"", b"")) + named, "nothing stands behind Caddy at first"
     assert 1 <= a_run.read_at - a_run.poked_at <= 3, "Caddy is given a moment to write before its log is read"
     # What it says of the run, from its first line to its last.
     first = f"Caddy {TRY.service(COMPOSE)}\non {ROOT / 'deploy' / 'Caddyfile'}\n"
-    names = f"as {HOSTS['issuer']} and {HOSTS['demo']}\n\n"
+    names = f"as {', '.join(HOSTS.values())}\n\n"
     assert a_run.out.startswith(first + names + "what Caddy makes of the file\n")
     assert "\nwrote nothing while it was asked.\nWhat was tried, for TRIED in tests/test_deploy.py:\n" in a_run.out
 
@@ -3580,12 +3626,12 @@ def test_the_lines_written_are_shown_as_they_are_the_first_dozen_of_them(a_run: 
     assert "\nIt does not hold: Caddy wrote 14 lines while it was asked.\n" in a_run.out
 
 
-@pytest.mark.parametrize("after", [1, 5, 27, 28, 40, 58])
+@pytest.mark.parametrize("after", [1, 5, 33, 34, 46, 69])
 def test_a_line_counts_whenever_it_is_written_while_caddy_is_asked(a_run: Run, after: int) -> None:
     # After the first thing asked, in the first half, at its end, as the second begins, in it, after the last.
     a_run.line_after = {after: CUT_SHORT}
-    assert a_run() == 1 and len(a_run.asked) == 58
-    assert len(TRY.alone(b"")) + len(TRY.named(reading(), HOSTS)) == 27, "where the first half ends"
+    assert a_run() == 1 and len(a_run.asked) == 69
+    assert len(TRY.alone(b"", b"")) + len(TRY.named(reading(), HOSTS)) == 33, "where the first half ends"
     assert "\nIt does not hold: Caddy wrote 1 line while it was asked.\n" in a_run.out
 
 
@@ -3608,7 +3654,7 @@ def test_an_answer_with_both_headers_that_is_not_the_one_a_case_expects_gets_no_
     assert a_run() == 2
     api = "Caddy's own API is not off: what Caddy is told can then be changed while it runs"
     assert a_run.out.endswith(
-        "  5 cases were not answered as this tool expects of the stack (?? above).\n"
+        "  6 cases were not answered as this tool expects of the stack (?? above).\n"
         f"  Caddy reads the file in a way this tool does not know: {api}.\n"
     ), "which of the two it is that the cases do not fit, it does not say"
     # And an answer that lacks a header is a loss whatever else is said of it.
@@ -3632,7 +3678,7 @@ def test_an_access_log_that_is_on_and_it_does_not_hold_whatever_is_written(a_run
     a_run.lines = (ACCESS, ACCESS)
     a_run.ask = lambda asked: answer(200, ()) if asked.stand_in == "boom" else right(asked)
     assert a_run() == 1
-    told = "an access log is on, and 3 answers do not carry the two headers as they must, and Caddy wrote 2 lines"
+    told = "an access log is on, and 4 answers do not carry the two headers as they must, and Caddy wrote 2 lines"
     assert f"\nIt does not hold: {told} while it was asked.\n" in a_run.out
 
 
@@ -3701,8 +3747,9 @@ def test_the_digest_printed_is_that_of_the_file_that_was_tried(
 
 
 def test_a_caddyfile_that_passes_requests_on_to_nothing_gets_no_stand_in(a_run: Run) -> None:
-    for host, block in ((ISSUER, 3), (ISSUER, 4), (DEMO, 2)):
+    for host, block in ((ISSUER, 3), (ISSUER, 4), (DEMO, 3)):
         routes_of(a_run.config, host)[block]["handle"][0]["routes"][0]["handle"] = [respond(200)]
+    routes_of(a_run.config, VERIFIER)[0]["handle"][2]["routes"][0]["handle"] = [respond(200)]
     assert a_run() == 0 and a_run.behind == [] and a_run.held == []
 
 
@@ -4042,6 +4089,7 @@ def test_a_compose_file_that_is_no_text_or_reads_two_ways_is_refused_before_anyt
     metadata = tmp_path / "demo" / "metadata" / "course" / "type_metadata"
     metadata.mkdir(parents=True)
     (metadata / "course-certificate-1.json").write_bytes(b"{}")
+    (metadata / "student-card-1.json").write_bytes(b"{}")
     (tmp_path / "deploy").mkdir()
     (tmp_path / "deploy" / "Caddyfile").write_bytes((ROOT / "deploy" / "Caddyfile").read_bytes())
     monkeypatch.setattr(TRY, "ROOT", tmp_path)
@@ -4257,6 +4305,6 @@ def test_asked_for_help_it_says_what_it_is_for(
     with pytest.raises(SystemExit) as ended:
         TRY.main()
     said = " ".join(capsys.readouterr().out.split())
-    assert ended.value.code == 0 and "Try what Caddy is told on a running Caddy: every answer of the two hosts" in said
+    assert ended.value.code == 0 and "Try what Caddy is told on a running Caddy: every answer of each host" in said
     assert "--caddyfile CADDYFILE" in said and "--pull" in said and "--keep" in said
     assert "It starts the Caddy" not in said, "the first lines of what it says of itself, and no more"
