@@ -24,10 +24,10 @@ specification or standard it comes from, and to the test that proves it.
 |---|---|
 | **Wallets** | Lissi and Paradym store cunho's credentials in their released apps. The EU reference OpenID4VCI library receives both the PID and the course certificate, in both formats. For each wallet we tested, we know where it departs from the specifications and how cunho meets it. |
 | **Conformance** | All five OpenID Foundation conformance plans pass as expected: HAIP issuer and wallet, pre-authorized, and their mdoc variants. |
-| **Tests** | 4,265 tests, written rule by rule, that run on every change. Then every refusal in the engine is removed or altered in turn, and the tests must catch each one. |
+| **Tests** | 4,412 tests, written rule by rule, that run on every change. Then every refusal in the engine is removed or altered in turn, and the tests must catch each one. |
 | **Rules** | 416 requirements from EU law, the Architecture and Reference Framework, HAIP, OpenID4VCI and the IETF drafts, each with its source, its strength, the component that enforces it, and its test (`binder/`). |
-| **Security** | A line-by-line security review of the engine, the demo and the live service in November 2026: no critical finding; all three high findings fixed. |
-| **Verifier** | Reads SD-JWT VC, ISO/IEC 18013-5 mdoc and W3C credentials as JWT. Five rounds of attacks on its cryptography, its service and its hosts, each fixed until nothing above low was left. Installed three times from zero on fresh servers, by its own guide. Reads the credentials of walt.id's issuer as they are issued. |
+| **Security** | A line-by-line security review of the engine, the demo and the live service in November 2026: no critical finding; all three high findings fixed. In December 2026 the issuer and the verifier were attacked again beside four national set-ups: four gaps found and fixed, and three further rounds found none. |
+| **Verifier** | Reads SD-JWT VC, ISO/IEC 18013-5 mdoc and W3C credentials as JWT. Five rounds of attacks on its cryptography, its service and its hosts, each fixed until nothing above low was left. Installed three times from zero on fresh servers, by its own guide. Reads the credentials of walt.id's issuer as they are issued. One request takes the PID as an SD-JWT VC or as an mdoc, whichever the wallet holds, from every country's issuer a party lists, and says which country's issuer signed; the countries' issuers are written once for all parties, and a party's backend is told when a verdict is in. |
 | **Live** | [issuer.foaap.app](https://issuer.foaap.app) issues a PID and a course certificate to real wallets. |
 
 ## What it does

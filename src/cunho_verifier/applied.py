@@ -79,6 +79,8 @@ from cunho_verifier.parties import (
     _text,
     _whole,
     audit_keys,
+    callback_url,
+    choices,
     names_apart,
     no_empty_key,
     redirects,
@@ -244,7 +246,9 @@ def read_party(
     where = "the party"
     required = {"id", "name", "purpose", "key_sha256", "registered", "issuers", "queries", "languages", "words"}
     required |= {"fallback", "support", "privacy_url", "opening_hours", "rp"}
-    fields = _fields(where, document, required, {"per_minute", "notice", "redirect_uris", "audit_key_sha256"})
+    fields = _fields(
+        where, document, required, {"per_minute", "notice", "redirect_uris", "audit_key_sha256", "any_of", "callback"}
+    )
     party_id = fields["id"]
     if not isinstance(party_id, str) or not ID.fullmatch(party_id) or party_id.endswith("-"):
         raise PartiesError("the party's id must be lowercase letters, digits and -, and not end with -")
@@ -366,7 +370,23 @@ def read_party(
     back = redirects(f"{where}.redirect_uris", fields["redirect_uris"]) if "redirect_uris" in fields else ()
     # At apply (sample) the audit digests are checked whole; a set applied before is read as it was taken.
     audit = audit_keys(where, fields["audit_key_sha256"], keys, strict=sample) if "audit_key_sha256" in fields else ()
-    return Party(party_id, name, purpose, tuple(keys), issuers, registered, made, per_minute, pilot, back, audit)
+    any_of = choices(f"{where}.any_of", fields["any_of"], made) if "any_of" in fields else {}
+    callback = callback_url(f"{where}.callback", fields["callback"]) if "callback" in fields else ""
+    return Party(
+        party_id,
+        name,
+        purpose,
+        tuple(keys),
+        issuers,
+        registered,
+        made,
+        per_minute,
+        pilot,
+        back,
+        audit,
+        any_of,
+        callback,
+    )
 
 
 def named_files(document: Any) -> tuple[list[str], list[str]]:

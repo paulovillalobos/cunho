@@ -711,7 +711,8 @@ def test_n_l8_production_mode_starts_with_an_injected_signer(pki: Pki, tmp_path:
     )
     with TestClient(create_app(issuer=issuer, background_maintenance=False), base_url=ISSUER) as client:
         wallet = Wallet(client, pki, clock)
-        wallet.get_token(wallet.offer(configs=[PID_CONFIG, "eu.europa.ec.eudi.pid_mdoc"]))  # both formats (PID_02)
+        # Both formats (PID_02), and with a transaction code: production offers no PID without one.
+        wallet.get_token(wallet.offer(configs=[PID_CONFIG, "eu.europa.ec.eudi.pid_mdoc"], tx=6))
         assert wallet.issue().status_code == 200
     assert (tmp_path / "audit.anchor").exists() and issuer.audit.verify()[0]
     assert served.asked == [KA_STATUS_LIST], "production checks the key attestation's status"

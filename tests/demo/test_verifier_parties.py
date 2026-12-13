@@ -796,8 +796,16 @@ def test_a_party_reads_what_it_may_ask(pki: Pki, tmp_path: Path) -> None:
                 "dates": ["valid_until"],
             }
         },
-        # Whether a request for each query would be taken now: its status lists are fresh.
+        # Whether a request for each query would be taken now: an issuer of it has its status lists fresh.
         "ready": {"student-card": True},
+        # And the issuers of each whose credentials are answered try_again now: none.
+        "issuers_waiting": {"student-card": []},
+        # The issuers it accepts and what each query takes a credential from; whether it has a callback.
+        "issuers": {"universidade": {"class": "eaa", "format": "dc+sd-jwt"}},
+        "accepts": {"student-card": ["universidade"]},
+        "callback": False,
+        # Its choices (any_of): none.
+        "any_of": {},
     }
     assert client.get("/v1/parties/cantina", headers=bearer(OTHER_KEY)).status_code == 401
     assert client.get("/v1/parties/cantina").status_code == 401
@@ -963,7 +971,7 @@ def test_an_issuer_entry_that_is_wrong_does_not_load(pki: Pki, tmp_path: Path) -
             write_parties(tmp_path / f"class-{kind}", pki, party("cantina", KEY, issuers=[issuer(**{"class": kind})]))
         )
     # A PID entry loads too, its claims registered typed: a name written before paths does not reach a PID.
-    pid = party("cantina", KEY, issuers=[issuer(**{"class": "pid"})])
+    pid = party("cantina", KEY, issuers=[issuer(**{"class": "pid", "country": "PT"})])
     with pytest.raises(PartiesError, match="a PID's claims are registered typed"):
         Parties(write_parties(tmp_path / "class-pid-names", pki, pid))
     typed = [{"format": "dc+sd-jwt", "type": VCT, "path": [name]} for name in CLAIMS]

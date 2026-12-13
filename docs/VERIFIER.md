@@ -89,6 +89,23 @@ entries, and a query that names one does not take cards from the other. Who the 
 - `class` is what kind of attestation the operator recorded the issuer's to be: `pid`, `eaa`, `qeaa` or `pub-eaa`
   (the ARF's four). It is a record, never read from a credential and never a trust decision: that is the entry's
   roots and names. What a party may ask of any of them is bounded by its `registered` list (above).
+- `country` is the country whose issuer the entry is, as two capital letters (`"country": "PT"`): required of a
+  `pid` entry, optional for the others, and not for a `jwt_vc_json` entry. A PID is one Member State's, and its
+  provider's certificate names that State; a provider under an accepted root could still sign a PID that says it
+  is another's, and a party that read the claim would take its holder for that State's. So a credential of an
+  entry that records its country is refused (`issuer_country`) when its signing certificate names another
+  country, or when it shows another as its `issuing_country`, or an `issuing_jurisdiction` outside it (an ISO
+  3166-2 code begins with its country's: `PT-03`), each an SD-JWT VC's claim or an mdoc's element in any
+  namespace, asked for or not. The sample is held to the same when the file loads. A verdict gives the entry's
+  country as `issuer_country`: which country's issuer signed is the operator's record, never what the credential
+  says of itself. A credential that does not show its `issuing_country` has none to compare, and the verdict's
+  `issuer_country` is the answer to "whose PID is this". A parties file with a `pid` entry written before this
+  field no longer loads: say each one's country.
+- `country_claim` (optional, beside `country`) is `"any"` for a test issuer that signs as one country and writes
+  whatever country its tester typed: the EU reference issuer, whose certificates name `UT` and whose credentials
+  say `GR`, `FC` or anything. The claim is then not held to the entry's country; the certificate still is, and
+  the verdict's `issuer_country` is still the entry's. Every load warns of it. It is for testing against such an
+  issuer, never for a Member State's provider.
 - `format` is `dc+sd-jwt` (an SD-JWT VC; the default), `mso_mdoc` (an mdoc: see "mdoc presentations") or
   `jwt_vc_json` (a W3C Verifiable Credential as a JWT: see "W3C credentials as JWT"). An entry is one format: a
   credential of another format is never its issuer's, whatever root it chains to, and a query names only entries of
@@ -133,6 +150,7 @@ by path"); a `namespace` given in the query is the one a claim written as a bare
 "issuers": [{
   "id": "iaca-pt",
   "class": "pid",
+  "country": "PT",
   "format": "mso_mdoc",
   "anchors": "iaca-pt.pem",
   "types": ["eu.europa.ec.eudi.pid.1"],
@@ -233,13 +251,17 @@ SD-JWT VC's check does the same: its key binding before its entry.)
    chain is `signature`.
 4. The MSO is `MobileSecurityObjectBytes` (tag 24) holding a map: version `1.0`; a digest algorithm SHA-256, SHA-384
    or SHA-512 (ISO/IEC 18013-5 Table 21); `valueDigests` of at most 16 namespaces and 1024 digests each, digest
-   IDs below 2^31, of the algorithm's size; a docType; and `validityInfo` of tdates in whole seconds and UTC with
-   `signed` ≤ `validFrom` < `validUntil`. Otherwise `malformed`. (Its device key is read at 7.)
+   IDs below 2^31, of the algorithm's size; a docType; and `validityInfo` of tdates in UTC (written with `Z`; an offset is
+   refused) with `signed` ≤ `validFrom` < `validUntil`. ISO/IEC 18013-5 §9.1.2.4 has no fraction of a second in
+   them, and issuers in use write one (the EU reference issuer's `2025-12-19T08:03:22.321379844Z`): up to nine
+   digits are read and dropped, the whole second deciding. Otherwise `malformed`. (Its device key is read at 7.)
 5. No certificate of x5chain is self-signed (ISO/IEC 18013-5 B.1.1: the IACA is not in it), and the chain is a valid
    path to the IACA of one of the query's mdoc entries (RFC 5280 path validation, as for an
    SD-JWT VC's issuer: validity today, CA constraints, path length, no unknown critical extension), and its leaf is
    a document signer (ISO/IEC 18013-5 Table B.3): a key usage for digital signatures and not for certificates or
-   CRLs, the extended key usage `id-mdl-kp-mdlDS` (1.0.18013.5.1.2), no other extended key usage than ISO/IEC
+   CRLs, the extended key usage `id-mdl-kp-mdlDS` (1.0.18013.5.1.2) or a PID provider's `id-eudi-iso-pid-kp-DS`
+   (1.3.130.2.0.0.1.2: PID Rulebook, ARF 1.4.0 Annex 3.1 §3.2.1, which the EU reference issuer's PID document
+   signers carry alone), no other extended key usage than ISO/IEC
    23220-4's mdocDS (1.0.23220.4.1.2) and the entry's `eku`, and the entry's `name` where it has one. Trust is that
    path alone: a `trusted_authorities` value a certificate of the chain names, or a certificate the MSO's status
    names, decides nothing. Otherwise `issuer_not_listed`: flagged `root_in_chain`, naming no entry, for a chain that
@@ -591,7 +613,7 @@ At every answer the roles are asked of every entry the node holds, every party a
 - a certificate that carries a name of any entry's `status.signers` signs no credential of any entry
   (`issuer_not_listed`), and one that carries the `name` of any SD-JWT VC entry signs no list of any entry (the
   list is not taken), whatever it is under and whatever chain comes with it. A certificate of both names plays no
-  role at all. A certificate that carries id-mdl-kp-mdlDS, or ISO/IEC 23220-4's mdocDS, signs no list. (`one_key`
+  role at all. A certificate that carries id-mdl-kp-mdlDS, id-eudi-iso-pid-kp-DS or ISO/IEC 23220-4's mdocDS signs no list. (`one_key`
   aside, for its own entry's name.);
 - a key in any entry's `status.former` signs no credential of any entry, whatever certificate it is in;
 - the node remembers the key of every list signer it verified, for each entry of each party apart: one key, one
@@ -826,15 +848,19 @@ would wait for. The operator reads both on the loopback port of the counters (`G
 `{"ready", "undelivered", "stopped", "revocation_try_again", "generation"}`, the generation in a pilot deployment),
 and with `alerts`.
 
-A query is ready while the verifier holds a fresh copy of every status list its issuers name. A list that has not
-been fresh for a minute makes its queries not ready: `POST /v1/parties/{party}/requests` then answers 503
-`not_ready`, so no presentation is collected for a status check that cannot be made. The CRL distribution points
+A query is ready while the verifier holds a fresh copy of every status list of at least one of the issuer entries
+it names. An entry one of whose lists has not been fresh for a minute is waiting: a credential of that issuer is
+then answered `try_again`, never accepted, and the holders of every other issuer's credentials are served as
+before, so one issuer's status service that is down, or a list of it that came unsigned, closes nothing to the
+others. A query none of whose entries can be judged is not ready: `POST /v1/parties/{party}/requests` then answers
+503 `not_ready`, so no presentation is collected where no status check can be made at all. The CRL distribution points
 of the issuers' certificates do not take part in that readiness: a point cannot be had by an outsider's doing (a
 holder of any card of a listed CA makes the verifier look after the point its certificate names), so a point that
 cannot say is a flag for the operator instead (`revocation_try_again:<entry>`, and the entry in `/ready`'s
 `revocation_try_again`; see "The issuers' own certificates"), and its cards are `try_again`. A party reads which of its queries
-are ready in `GET /v1/parties/{party}` (`"ready": {"student-card": true}`). A process that has just started gives
-the copies its store kept no such minute: it takes presentations for a query only once every list is fresh. The
+are ready in `GET /v1/parties/{party}` (`"ready": {"student-card": true}`), and beside it which issuers of each
+query are waiting (`"issuers_waiting": {"student-card": []}`, the ids of its entries). A process that has just started gives
+the copies its store kept no such minute: an entry is taken as ready only once every list of it is fresh. The
 clock is read from the kernel; in a container that may not ask it, `VERIFIER_CLOCK_FILE` names a file that a timer
 on the host writes every 30 seconds with `synchronised` or anything else, and a file older than 90 seconds counts
 as not synchronised. Where neither can be asked the clock is taken as synchronised, and the log says so at the
@@ -1981,6 +2007,109 @@ request's three minutes, frees its place.
 
 A party's request is never readable on the till's public `/tx/{id}`: its id is in the QR code, which anyone nearby
 can read.
+
+### One request, either format
+
+A person's wallet holds the PID as an SD-JWT VC, as an mdoc, or as both, and a party does not know which before it
+asks. A party's `any_of` names its choices: requests a wallet answers with a credential of any one of several of
+the party's queries.
+
+```
+"queries": {
+  "pid-sd-jwt": {"vct": "urn:eudi:pid:1", "claims": ["family_name", "birthdate"],
+                 "issuers": ["pid-pt", "pid-ee"], "max_status_age": 600},
+  "pid-mdoc":   {"format": "mso_mdoc", "doctype": "eu.europa.ec.eudi.pid.1", "namespace": "eu.europa.ec.eudi.pid.1",
+                 "claims": ["family_name", "birth_date"], "issuers": ["pid-pt-mdoc", "pid-ee-mdoc"],
+                 "max_status_age": 600}},
+"any_of": {
+  "pid": {"queries": ["pid-sd-jwt", "pid-mdoc"],
+          "claims": {"family_name": {"pid-sd-jwt": "family_name", "pid-mdoc": "family_name"},
+                     "birthdate":   {"pid-sd-jwt": "birthdate",   "pid-mdoc": "birth_date"}}}}
+```
+
+```
+POST /v1/parties/{party}/requests        {"query": "pid"}
+GET  /v1/parties/{party}/requests/{id}   {"state": "accepted", "query": "pid-mdoc",
+                                          "claims": {"family_name": "Silva", "birthdate": "1990-05-17"},
+                                          "issuer": "...", "issuer_id": "pid-pt-mdoc", "issuer_country": "PT"}
+```
+
+- A choice holds 2 to 4 of the party's queries, each of another credential type or format (two queries for one
+  type and format are one query with both their issuers). Its id is no query's. Every issuer of every country a
+  party accepts goes into the queries as before: a choice adds the formats, a query's `issuers` the countries.
+- The request asks for one credential of each query (`card1`, `card2`, in the choice's order) and says in
+  `credential_sets` that any one of them answers it (OpenID4VP 1.0 §6.2). The answer holds exactly one: a wallet
+  that sends two has not chosen, and its answer is a hint like any other that does not read.
+- The answer is held to the query it answers, whole: that query's issuers, type, claims, rule and status, and no
+  other's. The verdict names it (`query`), refused or accepted.
+- `claims` (optional) gives the names the verdict's claims come under whichever query was answered: each name
+  maps, for every query of the choice, to a claim that query asks for (written as the query writes it). Without
+  it the verdict's claims are the answered query's own, an mdoc's nested by namespace.
+- A choice is ready while one of its queries is; a credential of a query whose issuers' lists are not fresh is
+  answered `try_again`. `GET /v1/parties/{party}` lists the choices under `any_of`, each with its queries, its
+  names and whether it is ready. A session of a choice is over as soon as the party no longer stands behind one
+  of the queries it offered.
+- A choice is started through the API; a hosted till asks one query.
+
+### Every country's issuers, written once
+
+A party that accepts the PID accepts it from every Member State's provider, and the next party does too. The
+parties file holds those issuers once, beside its parties, and each party names the ones it accepts:
+
+```
+{"issuers": [
+   {"id": "pid-pt",      "class": "pid", "country": "PT", ...},
+   {"id": "pid-pt-mdoc", "class": "pid", "country": "PT", "format": "mso_mdoc", ...},
+   {"id": "pid-ee",      "class": "pid", "country": "EE", ...}],
+ "parties": [{
+   "id": "bank", ...,
+   "issuers": ["class:pid"],
+   "queries": {
+     "pid-sd-jwt": {"vct": "urn:eudi:pid:1", "claims": [...], "issuers": "all", "max_status_age": 600},
+     "pid-mdoc":   {"format": "mso_mdoc", "doctype": "eu.europa.ec.eudi.pid.1", ..., "issuers": "all",
+                    "max_status_age": 600}},
+   "any_of": {"pid": {"queries": ["pid-sd-jwt", "pid-mdoc"], "claims": {...}}}}]}
+```
+
+- An entry of the file's `issuers` is written as a party's own is, and checked as one when the file loads (its
+  sample, its country, the roles of its certificates), whether or not a party names it yet. At most 256.
+- A party's `issuers` names an entry of the file's by its id (`"pid-pt"`), or every entry the operator recorded as
+  of a class (`"class:pid"`), beside or in place of entries written in full. An entry is the party's once, however
+  it was named; two entries that describe one issuer are refused as ever.
+- A query's `issuers` may be `"all"`: every entry its party holds for the query's type and format, as the file is
+  at that load. A query that names its entries by id takes those and no other.
+- With both, a country's provider added to the file's `issuers` is accepted by every party that names its class
+  with `"all"`, from the next load, and by no party that does not: which parties accept whom stays what the file
+  says. Nothing is ever accepted because it chains to a root on some list; an entry is an operator's record of one
+  issuer, with its sample.
+- `GET /v1/parties/{party}` tells a party the issuers it accepts (`issuers`: for each id its class, its format
+  and, where recorded, its country) and which of them each query takes a credential from (`accepts`).
+- This is the parties file's. In a pilot deployment each party's file holds its own entries, applied one party at
+  a time with its review; `"all"` works there too.
+
+### A callback when a verdict is in
+
+A party's backend reads a verdict by asking for it. A party that names a `callback` (one https URL of its own
+backend, with no fragment and no user part) is also told when to ask:
+
+```
+POST <the party's callback>     {"event": "verdict", "party": "bank", "id": "<the request's id>"}
+```
+
+- It is sent once a request the party started through the API has a verdict, accepted, refused or try again,
+  after the wallet was answered. A hosted till's requests send none.
+- It holds nothing of the verdict: not its outcome, no claim. The verdict is read as ever,
+  `GET /v1/parties/{party}/requests/{id}` with the party's key (and, where the session has one, its handle or its
+  response code). So the URL needs no secret: whoever posts there in the verifier's name makes the party ask for
+  a request that is not there, and nothing more. A party treats the callback as a reason to read, never as the
+  answer.
+- It is a convenience, never the delivery: tried three times within the minute the verdict is kept (at once, 2
+  seconds later, 8 seconds after that), any 2xx counting as arrived, then dropped with a line in the operator's
+  log that names the party and nothing else. A party whose backend was down reads its verdicts by asking.
+- It is posted under the rules of everything this node fetches: https, to the host the URL names and only where
+  that resolves to public addresses, no redirect followed, five seconds at most. At most 600 a minute go to one
+  host, and at most 1000 wait at once; past that they are dropped and the log says so.
+- `GET /v1/parties/{party}` says whether the party has one (`"callback": true`), never where.
 
 ### The same device, or another
 

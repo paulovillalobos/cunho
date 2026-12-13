@@ -133,6 +133,30 @@ class Signers:
     mdoc: Signer | None = None  # the mdoc document signer (M4)
 
 
+# What whoever holds a pre-authorized PID offer, and not its transaction code, may be left of guessing it within
+# the attempts an offer gives (tx_code_max_attempts): no more than 1 chance in this many, in production.
+PID_TX_CODE_ODDS = 100_000
+
+
+def pid_tx_code_length(attempts: int) -> int:
+    """The digits a PID offer's transaction code needs for `attempts` guesses to have no more than 1 chance in
+    PID_TX_CODE_ODDS (6 with the 5 attempts an offer gives unless said)."""
+    length = 4
+    while attempts * PID_TX_CODE_ODDS > 10**length:
+        length += 1
+    return length
+
+
+def _country_of(signer: Signer) -> str | None:
+    """The one country a signer's certificate names in its subject (countryName), in upper case; None when it names
+    none, or more than one."""
+    certificate = x509.load_der_x509_certificate(signer.certificate_der())
+    named = certificate.subject.get_attributes_for_oid(x509.NameOID.COUNTRY_NAME)
+    if len(named) != 1 or not isinstance(named[0].value, str):
+        return None
+    return named[0].value.upper()
+
+
 def default_signers(settings: Settings) -> Signers:
     """The signers the settings name. Production keeps every signing key in an HSM or KMS: a PEM file is refused."""
     signer = functools.partial(
@@ -699,6 +723,8 @@ class Issuer:
         self.store.go_by(self.time)
         self.keyring = keyring or default_keyring(settings)
         self.signers = signers or default_signers(settings)
+        self._warned: set[str] = set()
+        self._warned_lock = threading.Lock()
         check_signer_identity(self.signers.credentials, settings.issuer_url)
         if self.signers.access is not None:
             check_access_signer(self.signers.access, self.signers.credentials, self.signers.status)
@@ -1076,6 +1102,7 @@ class Issuer:
                 check_subject(self.configs.all[config_id], subject, self._today())
             except ClaimsError as exc:
                 refuse("EAA.RULEBOOK.CONFORMANCE", "invalid_request", "; ".join(exc.problems))
+            self._own_country(self.configs.all[config_id], subject)
         length = body.get("tx_code_length")
         enforce(
             length is None or (isinstance(length, int) and 4 <= length <= 10),  # True is 1, below the range
@@ -1083,6 +1110,37 @@ class Issuer:
             "invalid_request",
             "tx_code_length must be an integer from 4 to 10",
         )
+        # A pre-authorized code is all a wallet needs: whoever reads the offer first (a photograph of the QR code, a
+        # link passed on) is issued the credential, on a key of their own, and the person it was meant for is
+        # refused afterwards. The transaction code, given to the person by another way, is what the specification
+        # has against that (OpenID4VCI 1.0, security considerations of the pre-authorized code flow). For a PID,
+        # whose issuance is at assurance level high, production does not go without it.
+        if offered and length is None:
+            enforce(
+                not self.settings.production,
+                "ISS.SUBJECT.ENTITLEMENT",
+                "invalid_request",
+                "a pre-authorized PID offer needs a transaction code: give tx_code_length (4 to 10), and the code "
+                "to the person by another way than the offer; without it, whoever reads the offer first is issued "
+                "the PID",
+            )
+            self._warn_once(
+                "pid-offer-without-tx-code",
+                "a PID was offered by pre-authorized code without a transaction code (tx_code_length): whoever "
+                "reads the offer first is issued it. Development only; production refuses such an offer.",
+            )
+        if offered and length is not None and self.settings.production:
+            # And a code that can be guessed is little better than none: whoever holds the offer has
+            # tx_code_max_attempts tries at a code of that many digits before the offer ends.
+            needed = pid_tx_code_length(self.settings.tx_code_max_attempts)
+            enforce(
+                length >= needed,
+                "ISS.SUBJECT.ENTITLEMENT",
+                "invalid_request",
+                f"a PID's transaction code must leave whoever holds the offer no more than 1 chance in "
+                f"{PID_TX_CODE_ODDS:,} of guessing it: with {self.settings.tx_code_max_attempts} attempts "
+                f"(tx_code_max_attempts), a tx_code_length of at least {needed}",
+            )
         person = body.get("person")
         enforce(
             person is None or (isinstance(person, str) and bool(PERSON_HANDLE.fullmatch(person))),
@@ -1190,6 +1248,7 @@ class Issuer:
                 check_subject(self.configs.all[config_id], subject, self._today())
             except ClaimsError as exc:
                 refuse("EAA.RULEBOOK.CONFORMANCE", "invalid_request", "; ".join(exc.problems))
+            self._own_country(self.configs.all[config_id], subject)
         assert isinstance(subject, dict)  # check_subject refuses anything else
         person = body.get("person")
         enforce(
@@ -3002,6 +3061,40 @@ class Issuer:
         if self.settings.profile in CATEGORIES:
             other = names_another_subject(config, subject)
             enforce(other is None, "QEAA.SUBJECT_OR_PSEUDONYM", "invalid_request", f"{other}")
+
+    def _own_country(self, config: dict[str, Any], subject: Any) -> None:
+        """A PID names the country of the provider that issues it (issuing_country, CIR (EU) 2024/2977 Annex): the
+        country the certificate it is signed with names, which is what a verifier holds the provider to. A provider
+        issues its own country's PID and no other's, whatever the operator's system sends: a PID of another country
+        under this provider's signature would be read, by a relying party that takes the claim, as that country's.
+        A signing certificate that names no country, or more than one, has nothing to compare with (the profiles
+        ask for one: ETSI TS 119 412-6 for a PID signer, ISO/IEC 18013-5 Annex B for a document signer)."""
+        if not metadata.is_pid(config) or not isinstance(subject, dict):
+            return
+        signer = self.signers.mdoc if config.get("format") == metadata.MDOC else self.signers.credentials
+        country = _country_of(signer) if signer is not None else None
+        if country is None:
+            self._warn_once(
+                f"pid-signer-country-{config.get('format')}",
+                "the certificate that signs PIDs names no single country (countryName): issuing_country cannot be "
+                "held to it, and is taken as the operator's system gives it",
+            )
+            return
+        enforce(
+            subject.get("issuing_country") == country,
+            "PID.VALUES.ISSUING_COUNTRY_ALPHA2",
+            "invalid_request",
+            f"issuing_country: this provider's signing certificate names {country}, and a PID provider issues the "
+            "PID of its own country only",
+        )
+
+    def _warn_once(self, key: str, message: str) -> None:
+        """One warning line for the life of the process, however often its cause comes again."""
+        with self._warned_lock:
+            if key in self._warned:
+                return
+            self._warned.add(key)
+        log.warning("%s", message)
 
     def _ref(self, ref: StatusRef) -> str:
         return self.keyring.mac("status-ref", f"{ref.list_id}:{ref.index}")[:32]

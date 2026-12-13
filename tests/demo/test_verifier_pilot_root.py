@@ -213,22 +213,27 @@ def test_a_party_certificate_lives_90_days_and_never_past_the_party_s_last_day(p
 def test_an_azores_party_s_certificate_ends_when_its_own_last_day_does(pki: Pki, tmp_path: Path) -> None:
     """L5 of review 8: a party whose opening hours are in Atlantic/Azores ends its rp.until an hour after Lisbon.
     `cert request` prints the exact instant, computed as the process computes it, and the certificate signed with
-    it ends exactly then: not an hour early."""
+    it ends exactly then: not an hour early. The party's last day is a month from the day the test runs (a day
+    written here would pass, and from then on the root of this test would be newer than the day it signs on)."""
     from cunho_verifier.applied import day_ends
 
     offline = tmp_path / "offline"
     pilot_root.make(offline, PASSPHRASE)
     node = Node(tmp_path, pki)
     node.run("init")
+    now = dt.datetime.now(dt.UTC)
+    last = (now + dt.timedelta(days=30)).date()
     hours = {"tz": "Atlantic/Azores", "days": [1, 2, 3, 4, 5], "from": "09:00", "to": "17:00"}
-    node.write("cantina", opening_hours=hours, rp={"until": "2027-01-15", "chain": "cantina-access.pem",
+    node.write("cantina", opening_hours=hours, rp={"until": last.isoformat(), "chain": "cantina-access.pem",
                                                     "key": "cantina-access"})  # fmt: skip
+    ends = day_ends(last, "Atlantic/Azores")
+    # Midnight in the Azores is an hour after Lisbon's, summer and winter alike.
+    assert ends == day_ends(last, "Europe/Lisbon") + 3600
+    instant = dt.datetime.fromtimestamp(ends, dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     printed = node.run("cert", "request", "cantina")
-    assert printed.rstrip().endswith("--not-after-utc 2027-01-16T01:00:00Z"), "midnight in the Azores, winter"
-    days, not_after = pilot_root._options(["--not-after-utc", "2027-01-16T01:00:00Z"])
-    now = dt.datetime(2026, 12, 1, tzinfo=dt.UTC)
+    assert printed.rstrip().endswith(f"--not-after-utc {instant}"), "midnight in the Azores"
+    days, not_after = pilot_root._options(["--not-after-utc", instant])
     leaf = x509.load_pem_x509_certificate(
         pilot_root.sign(offline, printed.encode(), PASSPHRASE, yes, now, days, not_after)
     )
-    ends = day_ends(dt.date(2027, 1, 15), "Atlantic/Azores")
-    assert leaf.not_valid_after_utc.timestamp() == ends == dt.datetime(2027, 1, 16, 1, tzinfo=dt.UTC).timestamp()
+    assert leaf.not_valid_after_utc.timestamp() == ends

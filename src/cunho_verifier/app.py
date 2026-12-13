@@ -129,6 +129,7 @@ from cunho_verifier import jwtvc, mdoc, projection
 from cunho_verifier import paths as claim_paths
 from cunho_verifier.applied import PROBE, TILL_ID, Applied, AppliedError, party_origin, token_hash
 from cunho_verifier.budget import ANONYMOUS, FETCHES, POSTS, TILL_CODES, Buckets, Ranges, Strikes, party_sessions
+from cunho_verifier.callback import Callbacks
 from cunho_verifier.check import (
     LEEWAY,
     Hint,
@@ -288,6 +289,8 @@ DEPLOY_WITHIN = 120  # seconds around a start within which the deploy mark annou
 BOOT_WITHIN = 900  # seconds since the host booted (its uptime) within which a new boot mark makes a start the host's
 WATCHDOG_WITHIN = 300  # seconds before a start within which the host's watchdog mark says the watchdog caused it
 ALERT_BUDGET = 5.0  # seconds one delivery of an alert may take
+CALLBACKS_A_MINUTE = 600  # callbacks posted to one host in a minute, at most
+CALLBACK_HOSTS = 1000  # hosts whose fetcher is kept at once
 CUSTOMER_BUDGET = 2.0  # seconds one delivery to a party's customer channel may take
 MAX_RESPONSE = 256 * 1024
 # A wallet's post, at most: below the proxy's own bound on a body (request_body max_size 256 KiB in both Caddyfiles),
@@ -1231,7 +1234,9 @@ INTERNAL: tuple[int, dict[str, Any]] = (500, {"error": "internal_error"})
 STOPPED = "service_stopped"  # what a start is answered (503) while the service is stopped by itself (guard.py)
 # The refusals that come from the card's own state or a party's rule over its claims: one code in the log and on a
 # till's screen, so that neither says why (the party's own software is told the code).
-NOT_ACCEPTED_CODES = frozenset({"credential_expired", "not_yet_valid", "no_status", "revoked", "suspended", "rule"})
+NOT_ACCEPTED_CODES = frozenset(
+    {"credential_expired", "not_yet_valid", "no_status", "revoked", "suspended", "rule", "issuer_country"}
+)
 PAGE_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
     "Referrer-Policy": "no-referrer",
@@ -1752,11 +1757,13 @@ def create_app(
     fetch_crl: Callable[[str], bytes | None] | None = None,
     fetch_cwt_list: Callable[[str], bytes | None] | None = None,
     fetch_vc_list: Callable[[str], str | None] | None = None,
+    send_callback: Callable[[str, bytes], bool] | None = None,
 ) -> FastAPI:
-    """The verifier. fetch_list, send_alert, fetch_crl, fetch_cwt_list and fetch_vc_list stand in for the network
-    where a caller gives them (the tests do): how a listed status list is fetched (in JWT form; fetch_cwt_list: in
-    CWT form; fetch_vc_list: a W3C status list credential), how an alert is posted to a channel, and how a
-    certificate revocation list is fetched from its distribution point."""
+    """The verifier. fetch_list, send_alert, fetch_crl, fetch_cwt_list, fetch_vc_list and send_callback stand in
+    for the network where a caller gives them (the tests do): how a listed status list is fetched (in JWT form;
+    fetch_cwt_list: in CWT form; fetch_vc_list: a W3C status list credential), how an alert is posted to a
+    channel, how a certificate revocation list is fetched from its distribution point, and how a party's callback
+    is posted to its URL."""
     settings = settings or Settings.from_env()
     pilot = settings.env is not None
     applied: Applied | None = None
@@ -2189,6 +2196,25 @@ def create_app(
     # The automatic stop (guard.py): it is told of every start of an alert rule, and keeps those of its rules.
     guard = Guard(store, settings.limits)
     app.state.guard = guard
+
+    # A party's callback (callback.py) is posted to the host its own URL names and to no other, under the fetcher's
+    # rules: https, public addresses only, no redirect, one time budget.
+    reaching: dict[str, Fetcher] = {}
+
+    def post_callback(url: str, body: bytes) -> bool:
+        host = urlsplit(url).hostname or ""
+        if host not in reaching:
+            if len(reaching) >= CALLBACK_HOSTS:
+                reaching.clear()
+            reaching[host] = Fetcher({host}, per_host_per_minute=CALLBACKS_A_MINUTE)
+        try:
+            reaching[host].deliver(url, body, content_type="application/json", budget=ALERT_BUDGET)
+        except FetchError:
+            return False
+        return True
+
+    callbacks = Callbacks(send_callback or post_callback, log)
+    app.state.callbacks = callbacks
 
     def signalled(rule: str, party: str | None, now: float) -> None:
         """A rule of guard.SIGNALS started (or a guarded one occurred): the line `signal <rule> <UTC time>` for the
@@ -3139,19 +3165,33 @@ def create_app(
             return False
         return clock_ok()
 
+    def entry_ready(party: Party, query: Query, entry: IssuerEntry, now: float) -> bool:
+        """Whether a credential of this issuer entry can be judged for this query: every list of the entry has a
+        copy that is fresh for the query, or stopped being fresh less than a minute ago."""
+        for uri in entry.lists:
+            until = statuses.fresh_until((party.id, entry.id, uri), entry, query.max_status_age, now)
+            if until is None or now > until:
+                return False
+        return True
+
     def query_ready(party: Party, query: Query, now: float) -> bool:
-        """Whether a presentation for this query can be judged: every list of every issuer entry it names has a
-        copy that is fresh for it, or stopped being fresh less than a minute ago. At a start a query is not ready
-        until every list is fresh, which the copies the store kept can satisfy at once (they get no such minute)."""
+        """Whether a presentation for this query can be judged: at least one issuer entry it names has a fresh
+        copy of every one of its lists (entry_ready). One issuer whose lists cannot be read (a country's status
+        service that is down, a list that came unsigned) leaves the query open for the holders of every other
+        issuer's credentials; a credential of that one issuer is then answered try_again, never accepted, as a list
+        that goes stale during a session always was (check.judge). With no entry that can be judged, nothing is
+        asked of a wallet at all. At a start an entry is not ready until its lists are fresh, which the copies the
+        store kept can satisfy at once (they get no such minute)."""
         entries = party.accepted_by(query)
         if entries is None:
             return False
-        for entry in entries:
-            for uri in entry.lists:
-                until = statuses.fresh_until((party.id, entry.id, uri), entry, query.max_status_age, now)
-                if until is None or now > until:
-                    return False
-        return True
+        return any(entry_ready(party, query, entry, now) for entry in entries)
+
+    def issuers_waiting(party: Party, query: Query, now: float) -> list[str]:
+        """The ids of the query's issuer entries whose credentials cannot be judged now (entry_ready), for the
+        party's own page: whose holders are answered try_again until their issuer's lists are read again."""
+        entries = party.accepted_by(query) or []
+        return [entry.id for entry in entries if not entry_ready(party, query, entry, now)]
 
     me = secrets.token_hex(8)  # this process, where several share a store
     born = time.time()
@@ -3574,21 +3614,44 @@ def create_app(
             return JSONResponse({"ready": whole}, status_code=200 if whole else 503, headers=NO_STORE)
         return JSONResponse({"ready": ready}, status_code=200 if ready else 503, headers=NO_STORE)
 
-    def asked(session: Session) -> tuple[Party, Query, list[IssuerEntry]] | None:
-        """The party a session is for, as the parties file says now, the query as it was when the session began,
-        and the issuer entries that query accepts; None when the party is gone, is no longer registered for
-        everything that query asks, or no longer holds one of those entries for that type."""
+    def stored_path(step: Any) -> claim_paths.Path:
+        """A path as a session stores it (a list), or a name (a session begun before paths)."""
+        return tuple(step) if isinstance(step, list) else (step,)
+
+    def options_of(session: Session) -> list[dict[str, Any]]:
+        """What a session asks, one query each: its one query, or every query of the choice it was started for."""
+        asks = session.asks or {}
+        return list(asks["any_of"]) if "any_of" in asks else [asks]
+
+    def card_ids(session: Session) -> list[str]:
+        """The ids of the credentials a session's request asks for, in the order of options_of: card for a session
+        of one query (as every request before choices named it), card1, card2 and so on for a choice's."""
+        if session.asks is None or "any_of" not in session.asks:
+            return ["card"]
+        return [f"card{number}" for number in range(1, len(session.asks["any_of"]) + 1)]
+
+    def asked_all(session: Session) -> list[tuple[Party, Query, list[IssuerEntry]]] | None:
+        """asked, for every query the session asks (options_of); None when the party no longer stands behind any
+        one of them: the request a wallet was shown offered them all."""
         if session.party is None or session.asks is None or parties is None:
             return None
+        found = [asked_one(session.party, asks) for asks in options_of(session)]
+        return None if any(one is None for one in found) else [one for one in found if one is not None]
+
+    def asked(session: Session, pick: int = 0) -> tuple[Party, Query, list[IssuerEntry]] | None:
+        """The party a session is for, as the parties file says now, the query as it was when the session began
+        (of a choice's queries, the one at pick), and the issuer entries that query accepts; None when the party
+        is gone, is no longer registered for everything the session asks, or no longer holds one of those entries
+        for that type."""
+        found = asked_all(session)
+        return None if found is None else found[pick]
+
+    def asked_one(party_id: str, asks: dict[str, Any]) -> tuple[Party, Query, list[IssuerEntry]] | None:
         try:
-            party = parties.current().get(session.party)
+            party = parties.current().get(party_id) if parties is not None else None
         except PartiesError:
             return None
-        asks = session.asks
-
-        def path(step: Any) -> claim_paths.Path:  # a path as stored (a list), or a name (a session begun before)
-            return tuple(step) if isinstance(step, list) else (step,)
-
+        path = stored_path
         equal = asks["equal"]
         query = Query(
             asks["id"],
@@ -3615,56 +3678,32 @@ def create_app(
 
     def gone(session: Session) -> bool:
         """Whether the session's party no longer stands behind what it asked: the session is then treated as ended."""
-        return session.party is not None and asked(session) is None
+        return session.party is not None and asked_all(session) is None
 
-    def request_object(session: Session, known: tuple[Party, Query, list[IssuerEntry]] | None = None) -> str:
+    Known = tuple[Party, Query, list[IssuerEntry]]
+
+    def request_object(session: Session, known: Known | list[Known] | None = None) -> str:
         """The request object, built and signed once, when the session begins (Sessions.new). known is the party,
-        the query and its issuer entries as the start call read them: the request is then made from that one
-        reading, whatever a reload does meanwhile."""
-        name, vct = DEMO_NAME, settings.vct
-        wanted: list[claim_paths.Path] = [(claim,) for claim in WANTED]
-        anchors: Iterable[x509.Certificate] = [] if pilot else settings.current_anchors()
-        party, query = None, None
+        the query and its issuer entries as the start call read them (for a choice, those of each of its queries):
+        the request is then made from that one reading, whatever a reload does meanwhile. A choice's request asks
+        for one credential of each of its queries and says, in credential_sets, that any one of them answers it
+        (OpenID4VP 1.0 §6.2)."""
+        party = None
+        found: list[Known] | None = None
         if session.party is not None:
-            found = known or asked(session)
+            found = ([known] if isinstance(known, tuple) else known) or asked_all(session)
             if found is None:
                 raise HTTPException(400, "this request is over")
-            party, query = found[0], found[1]
-            name, vct, wanted = found[0].name, found[1].vct, list(found[1].claims)
-            anchors = [root for entry in found[2] for root in entry.anchors]
+            party = found[0][0]
+        name = party.name if party is not None else DEMO_NAME
         _, sent, sign, base = identity(party)
-        with_authorities, with_draft_fields = profile(party)
-        card: dict[str, Any] = {
-            "id": "card",
-            "format": "dc+sd-jwt",
-            "meta": {"vct_values": [vct]},
-            "claims": [{"path": list(claim)} for claim in wanted],  # claims path pointers (OpenID4VP 1.0 §7)
-        }
-        if query is not None and query.format == MDOC:
-            # OpenID4VP 1.0 B.2.3, B.2.4: an mdoc is asked by its doctype_value, each claim by [namespace, element],
-            # and nothing is kept past the verdict's sixty seconds (intent_to_retain false).
-            card = {
-                "id": "card",
-                "format": MDOC,
-                "meta": {"doctype_value": vct},
-                "claims": [{"path": list(claim), "intent_to_retain": False} for claim in wanted],
-            }
-        if query is not None and query.format == jwtvc.FORMAT:
-            # OpenID4VP 1.0 B.1.3: a W3C credential is asked by the sets of types it must hold (type_values), each
-            # claim by its path into the credential, under credentialSubject.
-            card = {
-                "id": "card",
-                "format": jwtvc.FORMAT,
-                "meta": {"type_values": [list(held) for held in query.type_values]},
-                "claims": [{"path": ["credentialSubject", *claim]} for claim in wanted],
-            }
-            if found is not None and any(not entry.iss.startswith("https://") for entry in found[2]):
-                # An entry whose issuer signs with a pinned key has no root a wallet could match a credential by:
-                # trusted_authorities would make it offer none of that issuer's.
-                with_authorities = False
-        authorities = authority_ids(anchors) if with_authorities else []
-        if authorities:
-            card["trusted_authorities"] = [{"type": "aki", "values": authorities}]
+        _, with_draft_fields = profile(party)
+        ids = card_ids(session)
+        cards = [card_of(session, one, ids[number]) for number, one in enumerate(found or [None])]
+        formats = {one[1].format for one in found or []}
+        dcql: dict[str, Any] = {"credentials": cards}
+        if len(cards) > 1:
+            dcql["credential_sets"] = [{"options": [[card["id"]] for card in cards]}]
         metadata: dict[str, Any] = {
             "jwks": {
                 "keys": [
@@ -3687,7 +3726,7 @@ def create_app(
             },
             "client_name": name,
         }
-        if query is not None and query.format == jwtvc.FORMAT:
+        if jwtvc.FORMAT in formats:
             # Advertised only to a wallet asked for one (B.1.3.1.1): the algorithms taken for the issuer's and the
             # holder's signatures.
             metadata["vp_formats_supported"][jwtvc.FORMAT] = {"alg_values": list(jwtvc.ALGORITHMS)}
@@ -3706,10 +3745,55 @@ def create_app(
             "response_uri": f"{base}/response/{session.id}",
             "nonce": session.nonce,
             "state": session.state,
-            "dcql_query": {"credentials": [card]},
+            "dcql_query": dcql,
             "client_metadata": metadata,
         }
         return sign({"alg": "ES256", "typ": "oauth-authz-req+jwt", "x5c": sent}, payload)
+
+    def card_of(session: Session, found: Known | None, card_id: str) -> dict[str, Any]:
+        """One credential of a request's DCQL query: the demo till's own card (found None), or what one query of a
+        party asks, with the roots of the issuer entries it accepts."""
+        vct = settings.vct
+        wanted: list[claim_paths.Path] = [(claim,) for claim in WANTED]
+        anchors: Iterable[x509.Certificate] = [] if pilot else settings.current_anchors()
+        party, query = None, None
+        if found is not None:
+            party, query = found[0], found[1]
+            vct, wanted = found[1].vct, list(found[1].claims)
+            anchors = [root for entry in found[2] for root in entry.anchors]
+        with_authorities, _ = profile(party)
+        card: dict[str, Any] = {
+            "id": card_id,
+            "format": "dc+sd-jwt",
+            "meta": {"vct_values": [vct]},
+            "claims": [{"path": list(claim)} for claim in wanted],  # claims path pointers (OpenID4VP 1.0 §7)
+        }
+        if query is not None and query.format == MDOC:
+            # OpenID4VP 1.0 B.2.3, B.2.4: an mdoc is asked by its doctype_value, each claim by [namespace, element],
+            # and nothing is kept past the verdict's sixty seconds (intent_to_retain false).
+            card = {
+                "id": card_id,
+                "format": MDOC,
+                "meta": {"doctype_value": vct},
+                "claims": [{"path": list(claim), "intent_to_retain": False} for claim in wanted],
+            }
+        if query is not None and query.format == jwtvc.FORMAT:
+            # OpenID4VP 1.0 B.1.3: a W3C credential is asked by the sets of types it must hold (type_values), each
+            # claim by its path into the credential, under credentialSubject.
+            card = {
+                "id": card_id,
+                "format": jwtvc.FORMAT,
+                "meta": {"type_values": [list(held) for held in query.type_values]},
+                "claims": [{"path": ["credentialSubject", *claim]} for claim in wanted],
+            }
+            if found is not None and any(not entry.iss.startswith("https://") for entry in found[2]):
+                # An entry whose issuer signs with a pinned key has no root a wallet could match a credential by:
+                # trusted_authorities would make it offer none of that issuer's.
+                with_authorities = False
+        authorities = authority_ids(anchors) if with_authorities else []
+        if authorities:
+            card["trusted_authorities"] = [{"type": "aki", "values": authorities}]
+        return card
 
     def wallet_link(session: Session) -> str:
         base = party_origin(settings.url, f"{session.party}.{settings.domain}") if pilot else settings.url
@@ -3815,9 +3899,13 @@ def create_app(
             body = NewRequest.model_validate_json(bytes(raw))
         except ValidationError:
             raise HTTPException(400, 'send {"query": "<one of the party\'s queries>"}') from None
-        query = party.queries.get(body.query)
-        if query is None:
+        # One of the party's queries, or one of its choices (any_of): a request a wallet answers with a credential
+        # of any one of the choice's queries.
+        choice = party.any_of.get(body.query)
+        asking = [party.queries.get(body.query)] if choice is None else [party.queries.get(q) for q in choice.queries]
+        if any(one is None for one in asking):
             raise HTTPException(400, "the party has no such query")
+        queries = [one for one in asking if one is not None]
         # A same-device session sends the wallet back to one of the party's own redirect URIs, exactly as it
         # registered it; a cross-device one, to none.
         if (body.device == "same") != (body.redirect_uri is not None) or (
@@ -3829,8 +3917,9 @@ def create_app(
         # No presentation is collected for a check that cannot be made (the clock, a status list of this query), nor
         # for a party past its last day or whose certificate is outside its validity.
         def ready() -> bool:
+            # A choice is ready while one of its queries is: a credential of another is answered try_again.
             now = time.time()
-            return deployment_ready() and live(party, now) and query_ready(party, query, now)
+            return deployment_ready() and live(party, now) and any(query_ready(party, q, now) for q in queries)
 
         # The service stopped by itself (guard.py): no new session, whatever else holds; nor for a party that
         # suspended itself.
@@ -3838,10 +3927,17 @@ def create_app(
             raise HTTPException(503, STOPPED)
         if await run_in_threadpool(suspended, party.id):
             raise HTTPException(503, "party_suspended")
-        entries = party.accepted_by(query)
-        if entries is None or not await run_in_threadpool(ready):
+        accepted = [party.accepted_by(query) for query in queries]
+        if any(entries is None for entries in accepted) or not await run_in_threadpool(ready):
             raise HTTPException(503, "not_ready")
-        known = (party, query, entries)
+        known = [(party, query, entries) for query, entries in zip(queries, accepted, strict=True) if entries]
+        asks = dataclasses.asdict(queries[0])
+        if choice is not None:
+            asks = {
+                "id": choice.id,
+                "any_of": [dataclasses.asdict(query) for query in queries],
+                "names": [[name, [list(path) for path in paths]] for name, paths in choice.names],
+            }
         # The party's own number a minute, over both of its doors, with a burst of the same number.
         if not budgets.take((f"party:{party.id}", party_sessions(party.per_minute or PER_PARTY))):
             raise HTTPException(429, "too many requests")
@@ -3851,8 +3947,8 @@ def create_app(
                 f"party:{party.id}",
                 None,
                 party.id,
-                query.id,
-                dataclasses.asdict(query),
+                body.query,
+                asks,
                 identity(party)[0],
                 lambda made_: request_object(made_, known),
                 "api",
@@ -3932,8 +4028,36 @@ def create_app(
         now = time.time()
         up = deployment_ready() and live(party, now)
         ready = {query.id: up and query_ready(party, query, now) for query in party.queries.values()}
+        # For each query, the issuers whose credentials are answered try_again now: their lists are not read.
+        waiting = {query.id: issuers_waiting(party, query, now) for query in party.queries.values()}
         return JSONResponse(
-            {"id": party.id, "name": party.name, "purpose": party.purpose, "queries": queries, "ready": ready},
+            {
+                "id": party.id,
+                "name": party.name,
+                "purpose": party.purpose,
+                "queries": queries,
+                "ready": ready,
+                "issuers_waiting": waiting,
+                # The issuers it accepts, as the operator recorded each (its class, its format and, where
+                # recorded, its country), and for each query the ids of those it takes a credential from.
+                "issuers": {
+                    entry.id: {"class": entry.kind, "format": entry.format}
+                    | ({"country": entry.country} if entry.country else {})
+                    for entry in party.issuers.values()
+                },
+                "accepts": {query.id: list(query.issuers) for query in party.queries.values()},
+                "callback": bool(party.callback),
+                # Its choices: the queries a wallet may answer each with, the names its verdict's claims come
+                # under, and whether a request for it would be taken now (one of its queries is ready).
+                "any_of": {
+                    choice.id: {
+                        "queries": list(choice.queries),
+                        "claims": [name for name, _ in choice.names],
+                        "ready": any(ready[query] for query in choice.queries),
+                    }
+                    for choice in party.any_of.values()
+                },
+            },
             headers=NO_STORE,
         )
 
@@ -4891,8 +5015,13 @@ def create_app(
             return hinted(session, "state")
         if "error" in opened:
             return hinted(session, "wallet_error", "encrypted", (200, {}))
+        # The answer holds one credential: the one the request asked for or, of a choice's, exactly one (a wallet
+        # that sends two has not chosen, and which query it would be held to is not its to leave open).
         token = opened.get("vp_token")
-        presented = token.get("card") if isinstance(token, dict) and set(token) == {"card"} else None
+        ids = card_ids(session)
+        named = next(iter(token)) if isinstance(token, dict) and len(token) == 1 else None
+        pick = ids.index(named) if isinstance(named, str) and named in ids else -1
+        presented = token[named] if isinstance(token, dict) and pick >= 0 else None
         if not isinstance(presented, list) or len(presented) != 1 or not isinstance(presented[0], str):
             return hinted(session, "malformed", "vp_token")
         # The demo till's own entry: any issuer under its roots whose certificate names the iss of its credential.
@@ -4907,7 +5036,7 @@ def create_app(
         typed: tuple[tuple[claim_paths.Path, str], ...] = ()  # the value types the query declares
         found: tuple[Party, Query, list[IssuerEntry]] | None = None
         if session.party is not None:
-            found = asked(session)
+            found = asked(session, pick)
             if found is None:
                 return SESSION_OVER
             _, query, entries = found
@@ -4978,12 +5107,22 @@ def create_app(
                 verdict["checks"] = CHECKS
             else:
                 verdict["issuer_id"] = accepted.entry  # who the issuer is, as the party's entry names it
+                if accepted.country:
+                    # Which country's issuer signed: the entry's record, never what the credential says of itself.
+                    verdict["issuer_country"] = accepted.country
+                names = (session.asks or {}).get("names")
+                if names:
+                    # A choice's own names: the claims read the same whichever of its queries was answered.
+                    by_name = {name: claim_paths.at(accepted.claims, stored_path(paths[pick])) for name, paths in names}
+                    verdict["claims"] = {name: seen[0] if len(seen) == 1 else None for name, seen in by_name.items()}
         except Refused as refused:
             verdict = {"outcome": refused.outcome, "code": refused.code}
             if refused.claim:
                 verdict["claim"] = refused.claim
         except Hint as hint:  # (mdoc.judge's rule: what none of its checks expected is a hint, never a raise)
             return ours_too(session, hint)
+        if found is not None and session.asks is not None and "any_of" in session.asks:
+            verdict["query"] = found[1].id  # which of the choice's queries the wallet answered
         # A same-device session: the wallet sends the person back to the party's page with a code of this verdict's
         # own, and only that code reads it (OpenID4VP 1.0, the response code). Whoever started the session on
         # another browser, and sent the link to someone else, never has it.
@@ -4991,6 +5130,9 @@ def create_app(
         if not sessions.settle(session, verdict, code):
             log(f"a verdict came too late to be written{who(session)}")
             return SESSION_OVER
+        if found is not None and session.door == "api" and found[0].callback:
+            # The party's backend is told that this request has a verdict, and nothing of it (callback.py).
+            callbacks.tell(found[0].callback, found[0].id, session.id)
         took = round((time.time() - now) * 1000)  # from the answer opened to the verdict written
         # The log does not say which of the card's own states it was (revoked, suspended, ended, a rule): one code.
         said = "not_accepted" if verdict.get("code") in NOT_ACCEPTED_CODES else verdict.get("code")

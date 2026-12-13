@@ -524,15 +524,49 @@ def test_a_revoked_document_signer_is_a_hint_and_one_not_known_is_try_again(held
         lambda m: m.update(version="1.1"),
         lambda m: m.update(digestAlgorithm="SHA-1"),
         lambda m: m.pop("valueDigests"),
-        lambda m: m["validityInfo"].update(validFrom=Tag(0, "2026-11-04T00:00:00.5Z")),
+        lambda m: m["validityInfo"].update(validFrom=Tag(0, "2026-11-04T00:00:00+00:00")),
+        lambda m: m["validityInfo"].update(validFrom=Tag(0, "2026-11-04T01:00:00+01:00")),
+        lambda m: m["validityInfo"].update(validFrom=Tag(0, "2026-11-04T00:00:00.0000000001Z")),
+        lambda m: m["validityInfo"].update(validFrom=Tag(0, "2026-11-04T00:00:00.Z")),
+        lambda m: m["validityInfo"].update(validFrom=Tag(0, "2026-11-04 00:00:00Z")),
         lambda m: m["validityInfo"].update(validUntil=m["validityInfo"]["validFrom"]),
         lambda m: m.update(docType=7),
     ],
-    ids=["version", "sha-1", "no-digests", "fraction", "no-period", "doctype-number"],
+    ids=[
+        "version",
+        "sha-1",
+        "no-digests",
+        "offset-zero",
+        "offset",
+        "ten-digits",
+        "empty-fraction",
+        "no-t",
+        "no-period",
+        "doctype-number",
+    ],  # fmt: skip
 )
 def test_an_mso_that_does_not_read_is_malformed(held: Held, pki: Pki, change: Callable[[dict[str, Any]], None]) -> None:
     made = forged(pki, held.credential, mso=change)
     assert hint(lambda: authentic(held, pki, held.present(credential=made))) == "malformed"
+
+
+def test_validity_dates_with_a_fraction_of_a_second_are_read(held: Held, pki: Pki) -> None:
+    """ISO/IEC 18013-5 has none there, and the EU reference issuer writes nine digits
+    (2025-12-19T08:03:22.321379844Z): read, the fraction dropped, and the dates still held to now."""
+    whole = mso_of(held.credential)["validityInfo"]
+
+    def with_fractions(m: dict[str, Any]) -> None:
+        for name, digits in (("signed", "321379844"), ("validFrom", "5"), ("validUntil", "999999999")):
+            m["validityInfo"][name] = Tag(0, whole[name].value.replace("Z", f".{digits}Z"))
+
+    made = forged(pki, held.credential, mso=with_fractions)
+    read = authentic(held, pki, held.present(credential=made)).mso
+    assert read is not None
+    assert read.signed == dt.datetime.fromisoformat(whole["signed"].value.replace("Z", "+00:00")).timestamp()
+    assert verdict(held, pki, held.present(credential=made)).status == "valid"
+    until = dt.datetime.fromisoformat(whole["validUntil"].value.replace("Z", "+00:00")).timestamp()
+    late = held.present(credential=made)
+    assert refused(verdict, held, pki, late, now=until + mdoc.LEEWAY + 1) == ("refused", "credential_expired")
 
 
 def test_an_mso_wrapped_twice_in_tag_24_is_not_unwrapped_again(held: Held, pki: Pki) -> None:

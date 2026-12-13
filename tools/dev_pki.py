@@ -118,8 +118,11 @@ def main(out: Path, host: str = "localhost") -> None:
     for name in ("signing", "status"):
         key = ec.generate_private_key(ec.SECP256R1())
         _write(out / f"{name}.key", key)
-        # The credential signer names the issuer host, so verifiers can match iss (SD-JWT VC §3.5).
-        _write(out / f"{name}.pem", _cert(f"cunho dev {name}", key, (root, root_key), False, [host]), root)
+        # The credential signer names the issuer host, so verifiers can match iss (SD-JWT VC §3.5). The status list
+        # signer carries a name of its own under it: a verifier tells the two roles apart by their names, and one
+        # that lists this issuer in two formats does not load a list signer that carries the credential signer's.
+        names = [host] if name == "signing" else [f"status.{host}"]
+        _write(out / f"{name}.pem", _cert(f"cunho dev {name}", key, (root, root_key), False, names), root)
     # mdoc (M4): a document signer with the purpose id-mdl-kp-mdlDS under an IACA of its own, which x5chain leaves
     # out (CUNHO_MDOC_TRUST_ANCHORS), and the key encrypted credential requests are made to.
     iaca_key, ds_key = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())

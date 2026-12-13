@@ -77,6 +77,26 @@ its `offer_ref` too, so a page that showed the offer's QR code knows which login
 shows it on its consent screen before it reports the login; once reported, or after `CUNHO_LOGIN_TTL`, the
 answer is 404.
 
+### A PID: its country, and its transaction code
+
+A PID provider issues its own country's PID and no other's. Where the certificate that signs a PID names a country
+(`countryName` in its subject: the credential signer's for the SD-JWT VC, the document signer's for the mdoc, as
+ETSI TS 119 412-6 and ISO/IEC 18013-5 Annex B ask), an offer or a login result whose subject has another
+`issuing_country` is refused (`invalid_request`), whatever the operator's system sent: under this provider's
+signature it would be read as another Member State's PID. A certificate that names no country, or more than one,
+leaves nothing to compare with; the log says so once and the subject is taken as given.
+
+A pre-authorized code is all a wallet needs to be issued a credential. Whoever reads the offer first (a photograph
+of the QR code, a link passed on) is issued it, on a key of their own, and the person it was meant for is refused
+afterwards. The transaction code is what stands against that: give `tx_code_length` (4 to 10) when creating the
+offer, and the code the answer carries to the person by another way than the offer itself (on paper at the desk,
+by a message to a number on file). In production a pre-authorized PID offer without one is refused
+(`invalid_request`), and so is one whose code could be guessed: whoever holds the offer has
+`CUNHO_TX_CODE_MAX_ATTEMPTS` tries (5 unless said) before the offer ends, and a PID's code must leave them no more
+than 1 chance in 100,000, which with 5 tries is a `tx_code_length` of 6 or more. A development run takes an offer
+without a code and says once in its log that production would not. The
+authorization code flow needs none: the person logs in.
+
 ### Review before issuance, and notifications
 
 To check a person's credentials before they are issued, report the login with `"review": true` next to the subject. The wallet's credential request is then checked in full (token, proofs, nonces, keys, the subject data) and answered with HTTP 202 and a `transaction_id`; nothing is signed yet. `GET /admin/deferred` lists what waits, by a reference, the `subject_ref` and the configuration; `POST /admin/deferred/{ref}/release` or `/refuse` decides it, once, and each decision is logged. The wallet asks again at `/deferred_credential` with the `transaction_id` and any access token of the same login (a refreshed one, when the first ran out during the review): it gets 202 while the issuance waits, the credentials once released, bound to the keys it proved at the first request and valid from the moment it collects them, and `credential_request_denied` once refused. A `transaction_id` yields its credentials once, to one request: another that comes while the first is collecting gets 202 and asks again. One login can have three issuances of a configuration waiting or refused at a time; a further ask gets `credential_request_denied` until one of them is collected or runs out. `CUNHO_DEFERRED_TTL` is how long an issuance can wait to be decided and collected (a week by default, from an hour to 30 days), and never longer than the login's refresh token, which keeps the subject's data in the vault anyway; nothing is kept longer for a review. `CUNHO_DEFERRED_INTERVAL` is how long a wallet is told to wait between asks (600 s by default). Revoking, cancelling or erasing the subject drops what waits. Review is for the authorization code flow only: a pre-authorized offer has no refresh token, and its access token would run out before anyone decided, so an offer with `review` is refused.

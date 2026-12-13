@@ -365,7 +365,9 @@ def test_an_mdoc_entry_and_query_are_checked_when_the_file_loads(held: Held, pki
     assert loaded.issuers["iaca"].list_roots == (pki.issuer_ca,)
     # A PID provider's entry loads, in a live deployment as in any other: the class is the operator's record, and
     # what a party may ask is its registered list.
-    pid = with_entry(**{"class": "pid"})
+    with pytest.raises(PartiesError, match="country must say which country's PID provider this is"):
+        Parties(conf(tmp_path / "pid-nowhere", pki, held, with_entry(**{"class": "pid"})))
+    pid = with_entry(**{"class": "pid", "country": "PT"})
     with pytest.raises(PartiesError, match="a PID's claims are registered typed"):
         Parties(conf(tmp_path / "pid-names", pki, held, pid))
     typed = [{"format": "mso_mdoc", "type": DOCTYPE, "path": [IBAN_NS, name]} for name in MDOC_CLAIMS]

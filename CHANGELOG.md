@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.4.0 (2026-12-13)
+
+- **Verifier: one request, either format (`any_of`).** A party names a choice of 2 to 4 of its queries, and a
+  request for it asks a wallet for a credential of any one of them in one code (DCQL `credential_sets`): the PID
+  as an SD-JWT VC or as an mdoc, whichever the wallet holds, from any issuer the queries accept. The answer is held
+  to the query it answers, the verdict names that query, and the choice's own claim names make the verdict read
+  the same either way.
+
+Found by attacking cunho itself, as its own issuer and verifier ran beside four national set-ups (11 to 13
+December 2026).
+
+- **Verifier: every country's issuers, written once.** The parties file may hold issuer entries of its own,
+  beside its parties; a party names them by id or by class (`"class:pid"`), and a query's `issuers` may be
+  `"all"`. A provider added to the file is then accepted by every party that names its class.
+- **Verifier: a callback when a verdict is in.** A party's `callback` URL is told that a request has a verdict
+  (its id, and nothing of the verdict), three times at most within the minute the verdict is kept.
+- **Verifier: a party reads the issuers it accepts.** `GET /v1/parties/{party}` lists them, what each query
+  accepts, the party's choices, and whether it has a callback.
+- **Tools: the development PKI's status list certificate carries a name of its own** (`status.<host>`), so a
+  verifier can tell an issuer's two roles apart by name, as it asks.
+- **Verifier: reads what the EU reference issuer writes.** Validity dates of an mdoc with a fraction of a second
+  (`2025-12-19T08:03:22.321379844Z`: read, the fraction dropped; an offset is still refused); a document signer
+  whose extended key usage is the PID provider's own (`id-eudi-iso-pid-kp-DS`, 1.3.130.2.0.0.1.2); and, for a test
+  issuer that writes any country under one certificate, an entry's `"country_claim": "any"`. Before, every mdoc
+  of that issuer was refused as malformed or as not its entry's.
+- **Tests: the HSM and KMS tests hold on any day** (one started production on the real clock).
+- **Issuer: a PID provider issues its own country's PID only.** An offer or a login result whose `issuing_country`
+  is not the country its signing certificate names is refused. Before, a provider set up as one Member State's
+  issued a PID that said it was another's.
+- **Issuer: in production a pre-authorized PID offer needs a transaction code.** Without `tx_code_length` the
+  offer is refused; whoever read such an offer first was issued the PID on a key of their own. The code must
+  also leave a guesser no more than 1 chance in 100,000 within the offer's attempts (6 digits with the default 5).
+  A development run still takes an offer without one, and says so once.
+- **Verifier: an issuer entry records its country (`country`), required of a `pid` entry.** A credential whose
+  signing certificate names another country, or that shows another `issuing_country`, is refused
+  (`issuer_country`), and a verdict says which country's issuer signed (`issuer_country`). Breaking: a parties
+  file with a `pid` entry that names no country no longer loads.
+- **Verifier: one issuer's unreadable status list no longer closes a query to the others.** A query is ready
+  while one of its issuer entries can be judged; a credential of an entry whose lists are not fresh is answered
+  `try_again`. `GET /v1/parties/{party}` says which issuers of each query are waiting (`issuers_waiting`).
+
 ## 0.3.0 (2026-11-30)
 
 The hosted verifier (`src/cunho_verifier`, `docs/VERIFIER.md`): one service that checks, for any number of relying

@@ -77,9 +77,31 @@ One JSON file, VERIFIER_PARTIES, holds them all:
   type in place of vct, and type_values (optional, DCQL meta.type_values: sets of types, each holding type); its
   claims are paths into the credential's credentialSubject.
 - class is the operator's record of the issuer's attestations: pid, eaa, qeaa or pub-eaa, never a trust decision.
+- country (required of a pid entry, optional otherwise, not for jwt_vc_json) is the country whose issuer the entry
+  is, two capital letters (PT). A credential of the entry is refused (issuer_country) when its signing certificate
+  names another country or it shows another as its issuing_country, and a verdict gives the entry's as
+  issuer_country. country_claim: any (beside country, for a test issuer that writes whatever country its tester
+  typed) leaves the claim free and keeps the rest; it is warned of at every load.
 - claims, dates, till_display, the keys of equal and value_types are names or paths (paths.py: a name is the
   one-element path, as every file written before paths meant it); registered holds names or typed entries
   {format, type, path}. status.form (optional) is jwt, cwt or vc, the form the issuer serves its lists in.
+- issuers, beside parties at the top of the file (optional), are issuer entries written once, for every party:
+  {"issuers": [{"id": "pid-pt", "class": "pid", "country": "PT", ...}, ...], "parties": [...]}. A party's own
+  issuers then names one by its id ("pid-pt"), or every one of a class ("class:pid"), beside or in place of
+  entries written in full. A query's issuers may be "all": every entry its party holds for the query's type and
+  format. With both, a country's PID provider added to the file's issuers is accepted by every party that names
+  class:pid, from the next load, and by none that does not. Each of the file's issuers is checked as a party's own
+  is, whether or not a party names it.
+- callback (a party's, optional) is one https URL of the party's backend. When a request the party started through
+  the API has a verdict, {"event": "verdict", "party": "<id>", "id": "<the request's id>"} is posted there: a
+  reason to read the verdict, with the party's key as ever, and nothing of the verdict itself.
+- any_of (a party's, optional) holds its choices: {"pid": {"queries": ["pid-sd-jwt", "pid-mdoc"], "claims":
+  {"family_name": {"pid-sd-jwt": "family_name", "pid-mdoc": ["eu.europa.ec.eudi.pid.1", "family_name"]}}}}. A
+  request started for a choice asks the wallet for a credential of any one of its queries (2 to 4, each of
+  another type or format), in one code: the PID as an SD-JWT VC or as an mdoc, whichever the wallet holds. The
+  answer is held to the query it answers, whole (its issuers, its rule, its status), and the verdict names that
+  query. claims (optional) gives names the verdict's claims come under whichever query was answered: each name
+  maps, for every query of the choice, to a claim that query asks for. A choice is started through the API only.
 - equal and dates are the party's rule: each claim in equal must have exactly that value, of the same JSON type (true
   is not "true", and 18 is not "18"); each claim in dates must be an ISO date, or date and time, no earlier than
   today. Both may only name claims the query asks for.
@@ -139,6 +161,7 @@ DOCTYPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")
 # An SD-JWT VC type that is a URN, as the EUDI PID's is (urn:eudi:pid:1): its namespace, and printable ASCII after it.
 URN = re.compile(r"urn:[a-z0-9][a-z0-9-]{0,31}:[!-~]{1,200}")
 KEY_DIGEST = re.compile(r"[0-9a-f]{64}")
+COUNTRY = re.compile(r"[A-Z]{2}")
 MAX_FILE = 1024 * 1024
 # What a wrong key is compared with when the party does not exist, so both take the same time.
 NO_PARTY = ("0" * 64,)
@@ -177,6 +200,76 @@ class Query:
 
 
 @dataclass(frozen=True)
+class Choice:
+    """One request that a wallet may answer with a credential of any one of several of the party's queries (any_of):
+    the PID as an SD-JWT VC or as an mdoc, whichever the person's wallet holds. names, where the party gives them
+    (claims), are the names its verdict's claims come under whichever query was answered: for each name, the path
+    of the claim in each of queries, in their order."""
+
+    id: str
+    queries: tuple[str, ...]
+    names: tuple[tuple[str, tuple[claim_paths.Path, ...]], ...] = ()
+
+
+MAX_CHOICE = 4  # the queries one choice may hold
+MAX_CATALOGUE = 256  # the issuer entries a file may hold of its own, for its parties to name
+
+
+def choices(where: str, value: Any, queries: dict[str, Query]) -> dict[str, Choice]:
+    """A party's any_of: {"<id>": {"queries": [2 to MAX_CHOICE of its query ids], "claims": {"<name>": {"<query
+    id>": <that query's claim, as the query writes it>}}}}. An id is no query's; claims (optional) names, for every
+    one of its queries, a claim that query asks for, so that a verdict reads the same whichever was answered."""
+    if not isinstance(value, dict) or not value:
+        raise PartiesError(f"{where} must name at least one choice")
+    made: dict[str, Choice] = {}
+    for choice_id, held in value.items():
+        here = f"{where}.{choice_id}"
+        if not isinstance(choice_id, str) or not ID.fullmatch(choice_id):
+            raise PartiesError(f"{where}: an id must be lowercase letters, digits and -")
+        if choice_id in queries:
+            raise PartiesError(f"{here} has the id of one of the party's queries")
+        fields = _fields(here, held, {"queries"}, {"claims"})
+        named = fields["queries"]
+        if (
+            not isinstance(named, list)
+            or not 2 <= len(named) <= MAX_CHOICE
+            or not all(isinstance(query, str) for query in named)
+            or len(set(named)) != len(named)
+        ):
+            raise PartiesError(f"{here}.queries must name 2 to {MAX_CHOICE} of the party's queries, each once")
+        for query in named:
+            if query not in queries:
+                raise PartiesError(f"{here}.queries names {query!r}, which is not one of the party's queries")
+        asked = {(queries[query].format, queries[query].vct) for query in named}
+        if len(asked) != len(named):
+            # Two queries for one type and format are one query with both their issuers: a wallet could answer
+            # either with the same credential, and which rule it was held to would be the wallet's to pick.
+            raise PartiesError(f"{here}.queries names two queries for the same credential type and format")
+        names = fields.get("claims", {})
+        if not isinstance(names, dict):
+            raise PartiesError(f"{here}.claims must map each name to a claim of every one of its queries")
+        mapped = []
+        for name, by_query in names.items():
+            if not isinstance(name, str) or not CLAIM.fullmatch(name):
+                raise PartiesError(f"{here}.claims: a name is letters, digits and _")
+            if not isinstance(by_query, dict) or set(by_query) != set(named):
+                raise PartiesError(f"{here}.claims.{name} must name a claim for each of: {', '.join(named)}")
+            paths = []
+            for query in named:
+                asks = queries[query]
+                [path] = _paths(f"{here}.claims.{name}.{query}", [by_query[query]], asks.format, asks.namespace)
+                if path not in asks.claims or not claim_paths.plain(path):
+                    raise PartiesError(
+                        f"{here}.claims.{name}.{query} is not a claim the query {query!r} asks for (or is a path "
+                        "into an array)"
+                    )
+                paths.append(path)
+            mapped.append((name, tuple(paths)))
+        made[choice_id] = Choice(choice_id, tuple(named), tuple(mapped))
+    return made
+
+
+@dataclass(frozen=True)
 class Party:
     id: str
     name: str
@@ -194,6 +287,11 @@ class Party:
     # The digests of the party's audit keys (audit_key_sha256, optional): a key the customer holds for its own
     # switch, its state and its record of lines, and nothing else (it starts no session and reads no verdict).
     audit_sha256: tuple[str, ...] = ()
+    # Its choices (any_of, optional): requests a wallet may answer with a credential of any one of several queries.
+    any_of: dict[str, Choice] = dataclasses.field(default_factory=dict)
+    # Where the party's backend is told that a request of its own has a verdict (callback, optional): one https
+    # URL. What is posted there names the request and nothing of its verdict, which is read as ever with the key.
+    callback: str = ""
 
     def accepted_by(self, query: Query) -> list[IssuerEntry] | None:
         """The issuer entries the query names, as the party holds them now; None when one of them is gone, or no
@@ -324,6 +422,14 @@ def redirects(where: str, value: Any) -> tuple[str, ...]:
     return tuple(value)
 
 
+def callback_url(where: str, value: Any) -> str:
+    """A party's callback: one https URL of its backend, with no fragment and no user part."""
+    parts = urlsplit(_https(where, value, 500))
+    if parts.fragment or "#" in value or "@" in parts.netloc or "\\" in value:
+        raise PartiesError(f"{where} is one https URL with no fragment and no user part")
+    return str(value)
+
+
 def _whole(where: str, value: Any, least: int, most: int) -> int:
     if type(value) is not int or not least <= value <= most:
         raise PartiesError(f"{where} must be a whole number from {least} to {most}")
@@ -392,12 +498,38 @@ def _issuer(
     # iss, and by the name its certificate carries where that iss is an https URL (_vc_issuer).
     named = {"name", "iss"} if kind == "dc+sd-jwt" else {"iss"} if kind == jwtvc.FORMAT else set()
     base_fields = {"id", "class", "anchors", "types", "eku", "sample", "status"}
-    fields = _fields(where, value, base_fields | named, {"format", "signer_keys"} | ({"name"} - named))
+    fields = _fields(
+        where, value, base_fields | named, {"format", "signer_keys", "country", "country_claim"} | ({"name"} - named)
+    )
     entry_id = fields["id"]
     if not isinstance(entry_id, str) or not ID.fullmatch(entry_id):
         raise PartiesError(f"{where}.id must be lowercase letters, digits and -")
     if fields["class"] not in CLASSES:
         raise PartiesError(f"{where}.class must be one of: {', '.join(CLASSES)}")
+    country = fields.get("country", "")
+    if "country" in fields and (not isinstance(country, str) or not COUNTRY.fullmatch(country)):
+        raise PartiesError(f"{where}.country is the issuer's country as two capital letters (ISO 3166-1 alpha-2: PT)")
+    if fields["class"] == "pid" and not country:
+        raise PartiesError(
+            f"{where}.country must say which country's PID provider this is (two capital letters, as PT): a PID "
+            "is one Member State's, and without it a provider under this root could sign a PID that says it is "
+            "another's"
+        )
+    if country and kind == jwtvc.FORMAT:
+        raise PartiesError(f"{where}.country is for an SD-JWT VC or an mdoc entry")
+    any_claim = "country_claim" in fields
+    if any_claim and (fields["country_claim"] != "any" or not country):
+        raise PartiesError(
+            f'{where}.country_claim, where an entry has one, is "any", beside the country its certificates name'
+        )
+    if any_claim:
+        print(
+            f"verifier: WARNING: {where} ({entry_id}): country_claim is any: this issuer's credentials are not "
+            f"held to showing {country} as their issuing_country. For a test issuer only; a party reads the "
+            "verdict's issuer_country, never the claim",
+            file=sys.stderr,
+            flush=True,
+        )
     name = _name(f"{where}.name", fields["name"]) if "name" in fields else ""
     lists, signers, max_issued_age = _status(f"{where}.status", fields["status"], name)
     types = fields["types"]
@@ -450,6 +582,8 @@ def _issuer(
         signer_keys=_key_ids(f"{where}.signer_keys", fields["signer_keys"], 1)
         if "signer_keys" in fields
         else frozenset(),
+        country=country,
+        any_country_claim=any_claim,
     )
     _roles(where, entry)
     _list_keys(where, entry, status_root is not None)
@@ -758,8 +892,17 @@ def _query(
     equal = _equal(f"{where}.equal", fields.get("equal", {}), kind, namespace)
     dates = _paths(f"{where}.dates", fields.get("dates", []), kind, namespace)
     accepted = fields["issuers"]
+    if accepted == "all":
+        # Every entry the party holds for this type and format, as the file is now: an issuer added to the party
+        # (a country added to the file's issuers of a class the party names) is accepted from the next load.
+        accepted = [entry.id for entry in issuers.values() if vct in entry.types and entry.format == kind]
+        if not accepted:
+            raise PartiesError(f"{where}.issuers is all, and no issuer entry of the party grants this type and format")
     if not isinstance(accepted, list) or not accepted or not all(isinstance(entry, str) for entry in accepted):
-        raise PartiesError(f"{where}.issuers must name at least one of the party's issuer entries")
+        raise PartiesError(
+            f'{where}.issuers must name at least one of the party\'s issuer entries, or be "all": every one that '
+            "grants this type and format"
+        )
     if len(set(accepted)) != len(accepted):
         raise PartiesError(f"{where}.issuers names an entry twice")
     for entry in accepted:
@@ -905,13 +1048,32 @@ def registrations(where: str, value: Any) -> frozenset[claim_paths.Registered]:
     return frozenset(made)
 
 
-def _party(where: str, value: Any, base: Path, authorities: bool) -> tuple[Party, list[Path], list[str]]:
-    """The party, the files its issuer entries name, and the digests of the very bytes read from them."""
+def from_catalogue(where: str, named: str, catalogue: dict[str, IssuerEntry]) -> list[IssuerEntry]:
+    """The entries of the file's catalogue (its own issuers, above its parties) that a party names: one by its id,
+    or with class:<class> (class:pid) every one the operator recorded as of that class."""
+    if named.startswith("class:"):
+        kind = named.removeprefix("class:")
+        if kind not in CLASSES:
+            raise PartiesError(f"{where}: a class is one of: {', '.join(CLASSES)}")
+        found = [entry for entry in catalogue.values() if entry.kind == kind]
+        if not found:
+            raise PartiesError(f"{where}: the file's issuers hold no entry of the class {kind}")
+        return found
+    if named not in catalogue:
+        raise PartiesError(f"{where} names {named!r}, which is not one of the file's issuers")
+    return [catalogue[named]]
+
+
+def _party(
+    where: str, value: Any, base: Path, authorities: bool, catalogue: dict[str, IssuerEntry] | None = None
+) -> tuple[Party, list[Path], list[str]]:
+    """The party, the files its issuer entries name, and the digests of the very bytes read from them. An issuer
+    it names from catalogue (from_catalogue) is that entry itself: its files are the file's, not the party's."""
     fields = _fields(
         where,
         value,
         {"id", "name", "purpose", "key_sha256", "issuers", "registered", "queries"},
-        {"per_minute", "redirect_uris", "audit_key_sha256"},
+        {"per_minute", "redirect_uris", "audit_key_sha256", "any_of", "callback"},
     )
     per_minute = fields.get("per_minute")
     if per_minute is not None and (type(per_minute) is not int or not 1 <= per_minute <= 10_000):
@@ -932,7 +1094,19 @@ def _party(where: str, value: Any, base: Path, authorities: bool) -> tuple[Party
     files: list[Path] = []
     read: list[str] = []
     for number, value in enumerate(listed):
-        entry, entry_files, entry_read = _issuer(f"{where}.issuers[{number}]", value, base, authorities)
+        here = f"{where}.issuers[{number}]"
+        if isinstance(value, str):
+            taken = from_catalogue(here, value, catalogue or {})
+            for entry in taken:
+                if issuers.get(entry.id) is entry and value.startswith("class:"):
+                    continue  # named by its id as well: the class brings it once
+                if entry.id in issuers:
+                    raise PartiesError(f"{here}: the id {entry.id} is used twice")
+                if any(entry.same_issuer(other) for other in issuers.values()):
+                    raise PartiesError(f"{here} ({entry.id}) is the same issuer as another entry (name and iss)")
+                issuers[entry.id] = entry
+            continue
+        entry, entry_files, entry_read = _issuer(here, value, base, authorities)
         if entry.id in issuers:
             raise PartiesError(f"{where}.issuers[{number}].id is used twice")
         if any(entry.same_issuer(other) for other in issuers.values()):
@@ -949,6 +1123,7 @@ def _party(where: str, value: Any, base: Path, authorities: bool) -> tuple[Party
         if not ID.fullmatch(query_id):
             raise PartiesError(f"{where}.queries: an id must be lowercase letters, digits and -")
         made[query_id] = _query(f"{where}.queries.{query_id}", query_id, query, registered, issuers)
+    callback = callback_url(f"{where}.callback", fields["callback"]) if "callback" in fields else ""
     party = Party(
         party_id,
         _text(f"{where}.name", fields["name"], 80),
@@ -960,6 +1135,8 @@ def _party(where: str, value: Any, base: Path, authorities: bool) -> tuple[Party
         per_minute,
         redirect_uris=redirects(f"{where}.redirect_uris", fields["redirect_uris"]) if "redirect_uris" in fields else (),
         audit_sha256=audit_keys(where, fields["audit_key_sha256"], keys) if "audit_key_sha256" in fields else (),
+        any_of=choices(f"{where}.any_of", fields["any_of"], made) if "any_of" in fields else {},
+        callback=callback,
     )
     return party, files, read
 
@@ -994,14 +1171,30 @@ def load(path: Path, authorities: bool = True) -> tuple[dict[str, Party], list[P
         document = json.loads(raw)
     except (ValueError, UnicodeDecodeError, RecursionError) as exc:
         raise PartiesError("the parties file is not JSON") from exc
-    listed = _fields("the file", document, {"parties"})["parties"]
+    whole = _fields("the file", document, {"parties"}, {"issuers"})
+    listed = whole["parties"]
     if not isinstance(listed, list):
         raise PartiesError("parties must be a list")
     parties: dict[str, Party] = {}
     files: list[Path] = []
     read = [hashlib.sha256(raw).hexdigest()]
+    # The file's own issuers (optional): entries written once, which any party names by id or by class. Each is
+    # checked here as a party's own is (its sample, its roles), whether or not a party names it yet.
+    catalogue: dict[str, IssuerEntry] = {}
+    shared = whole.get("issuers", [])
+    if not isinstance(shared, list) or len(shared) > MAX_CATALOGUE:
+        raise PartiesError(f"issuers must be a list of at most {MAX_CATALOGUE} issuer entries")
+    for number, value in enumerate(shared):
+        entry, entry_files, entry_read = _issuer(f"issuers[{number}]", value, path.parent, authorities)
+        if entry.id in catalogue:
+            raise PartiesError(f"issuers[{number}].id is used twice")
+        if any(entry.same_issuer(other) for other in catalogue.values()):
+            raise PartiesError(f"issuers[{number}] is the same issuer as another entry (name and iss)")
+        catalogue[entry.id] = entry
+        files += entry_files
+        read += entry_read
     for number, value in enumerate(listed):
-        party, party_files, party_read = _party(f"parties[{number}]", value, path.parent, authorities)
+        party, party_files, party_read = _party(f"parties[{number}]", value, path.parent, authorities, catalogue)
         if party.id in parties:
             raise PartiesError(f"parties[{number}].id is used twice")
         parties[party.id] = party

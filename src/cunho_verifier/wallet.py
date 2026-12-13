@@ -180,11 +180,14 @@ def read_request(
     roots: list[x509.Certificate] | None = None,
     now: float | None = None,
     allow_http: bool = False,
+    holds: str | None = None,
 ) -> Asked:
     """The request object, checked as a wallet checks it before showing anything (see _read_request). Whatever a
-    request holds, it is read or refused: nothing a verifier sends makes this fail in another way."""
+    request holds, it is read or refused: nothing a verifier sends makes this fail in another way. holds is the
+    format of the credential the wallet has (dc+sd-jwt, mso_mdoc): of a choice among several credentials, the
+    one of that format is what it answers."""
     try:
-        return _read_request(token, client_id, roots=roots, now=now, allow_http=allow_http)
+        return _read_request(token, client_id, roots=roots, now=now, allow_http=allow_http, holds=holds)
     except WalletError:
         raise
     except (TypeError, ValueError, KeyError, AttributeError, IndexError) as exc:
@@ -198,6 +201,7 @@ def _read_request(
     roots: list[x509.Certificate] | None = None,
     now: float | None = None,
     allow_http: bool = False,
+    holds: str | None = None,
 ) -> Asked:
     """The request object, checked as a wallet checks it before showing anything: signed by the certificate it
     carries, which is what the client identifier names (and which chains to one of roots, where roots are given);
@@ -236,9 +240,21 @@ def _read_request(
         raise WalletError("the request has no nonce, or a state that is not text")
     dcql = payload.get("dcql_query")
     wanted = dcql.get("credentials") if isinstance(dcql, dict) else None
-    if not isinstance(wanted, list) or len(wanted) != 1 or not isinstance(wanted[0], dict):
+    if not isinstance(wanted, list) or not wanted or not all(isinstance(one, dict) for one in wanted):
         raise WalletError("this wallet answers a query for exactly one credential")
     card = wanted[0]
+    if len(wanted) > 1:
+        # A choice (OpenID4VP 1.0 §6.2): one credential set whose options are each one of the credentials. The
+        # wallet answers with the one of the format it holds, or the first.
+        sets = dcql.get("credential_sets") if isinstance(dcql, dict) else None
+        one_set = sets[0] if isinstance(sets, list) and len(sets) == 1 and isinstance(sets[0], dict) else {}
+        given = one_set.get("options")
+        options = given if isinstance(given, list) else []
+        ids = [one.get("id") for one in wanted]
+        single = bool(options) and all(isinstance(o, list) and len(o) == 1 for o in options)
+        if not single or sorted(str(o[0]) for o in options) != sorted(map(str, ids)) or len(set(ids)) != len(ids):
+            raise WalletError("this wallet answers one credential, or a choice of one among several")
+        card = next((one for one in wanted if one.get("format") == holds), wanted[0])
     meta = _object(card.get("meta"))
     as_mdoc = card.get("format") == mdoc.FORMAT
     # An mdoc by its one doctype_value, each claim [namespace, element] (OpenID4VP 1.0 B.2.3); an SD-JWT VC's claims
@@ -470,7 +486,9 @@ def run(
         raise WalletError(f"the request could not be fetched (HTTP {got.status_code}): the code may have run out")
     if len(got.content) > MAX_REQUEST:
         raise WalletError("the request object is too large")
-    asked = read_request(got.text, client_id, roots=roots, now=now, allow_http=allow_http)
+    # (An SD-JWT VC is its issuer's JWT and its disclosures, joined by "~"; an mdoc has none.)
+    holds = None if not credential else "dc+sd-jwt" if "~" in credential else mdoc.FORMAT
+    asked = read_request(got.text, client_id, roots=roots, now=now, allow_http=allow_http, holds=holds)
     if show:
         return Outcome(asked, None)
     body = (

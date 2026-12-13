@@ -689,10 +689,21 @@ def _dated_responder(chain: Chain, days: int, nocheck: bool = True) -> tuple[Iss
     return built, produced
 
 
+def _lists_of(chain: Chain, moment: dt.datetime) -> Builder:
+    """The chain's CRLs issued again around `moment`, and the builder that dates them so. The tests that check at
+    the real time (the library stamps an answer's producedAt with it) need lists that are current then: the
+    fixture's are dated by the tests' clock, and have had their next update a month after it."""
+    dated = Builder(moment)
+    chain.served.files["/root.crl"] = dated.crl(chain.root).public_bytes(serialization.Encoding.DER)
+    chain.served.files["/mid.crl"] = dated.crl(chain.mid).public_bytes(serialization.Encoding.DER)
+    return dated
+
+
 def test_an_answer_in_hand_is_dropped_once_its_responder_certificate_expires(chain: Chain) -> None:
     """The answer would still be current, but its responder no longer is: it is asked again, and the new answer
     from the expired responder is refused (the second reviewer)."""
     ending, produced = _dated_responder(chain, 1)
+    _lists_of(chain, produced)
     chain.answering = produced
     chain.served.ocsp = responder(chain, hours=5 * 24, by=ending)
     revocation = source()
@@ -707,13 +718,14 @@ def test_an_answer_in_hand_is_dropped_once_its_responder_certificate_expires(cha
 def test_an_answer_in_hand_is_refused_once_its_responder_is_revoked(chain: Chain, tmp_path: Path) -> None:
     """A delegate without ocsp-nocheck is checked again at each use of its answer, by the CRLs of now."""
     checked, produced = _dated_responder(chain, 10, nocheck=False)
+    today = _lists_of(chain, produced)
     file = tmp_path / "local.crl"
-    file.write_bytes(chain.build.crl(chain.mid).public_bytes(serialization.Encoding.PEM))
+    file.write_bytes(today.crl(chain.mid).public_bytes(serialization.Encoding.PEM))
     chain.answering = produced
     chain.served.ocsp = responder(chain, by=checked)
     revocation = source(CrlFile(file))
     accept(chain, chain.by_ocsp, revocation, produced)
-    file.write_bytes(chain.build.crl(chain.mid, (checked.cert,), number=2).public_bytes(serialization.Encoding.PEM))
+    file.write_bytes(today.crl(chain.mid, (checked.cert,), number=2).public_bytes(serialization.Encoding.PEM))
     refuse(chain, chain.by_ocsp, revocation, "OCSP responder certificate is revoked", produced)
     assert chain.served.posts == 1, "refused from the answer in hand"
 
@@ -1311,6 +1323,7 @@ def test_a_delegate_is_used_up_to_its_validity_exactly(chain: Chain) -> None:
         .sign(chain.mid.key, hashes.SHA256()),
         key,
     )
+    _lists_of(chain, produced)
     chain.answering = starts + dt.timedelta(minutes=5)
     chain.served.ocsp = responder(chain, by=dated)
     revocation = source()

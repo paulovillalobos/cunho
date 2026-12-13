@@ -57,9 +57,11 @@ from cunho_verifier.check import (
     _trusted,
     authority_ids,
     has_profile,
+    held_to_country,
     lists_anywhere,
     pinned,
     revocation_unreadable,
+    sample_country,
 )
 
 FORMAT = "mso_mdoc"  # OpenID4VP 1.0 B.2: the credential format identifier, and HAIP 1.0 §5.3.1
@@ -70,6 +72,11 @@ ITEM = {"digestID", "random", "elementIdentifier", "elementValue"}  # an IssuerS
 MIN_RANDOM = 16  # ISO/IEC 18013-5 §9.1.2.5: the random of an IssuerSignedItem is at least 16 bytes
 MDOC_DS = "1.0.18013.5.1.2"  # id-mdl-kp-mdlDS, the extended key usage of a document signer (ISO/IEC 18013-5 B.1.4)
 ISO_23220_DS = "1.0.23220.4.1.2"  # mdocDS of ISO/IEC 23220-4, which a document signer may carry beside it
+# id-eudi-iso-pid-kp-DS, the document signer purpose of a PID provider (PID Rulebook, ARF 1.4.0 Annex 3.1 §3.2.1:
+# used "in exactly the same way" as id-mdl-kp-mdlDS). The EU reference issuer's PID document signers carry it, and
+# it alone. It makes a document signer as id-mdl-kp-mdlDS does, and so never a status list signer.
+EUDI_PID_DS = "1.3.130.2.0.0.1.2"
+DS_PURPOSES = frozenset({MDOC_DS, EUDI_PID_DS})
 # COSE algorithms taken for the device's signature: ECDSA on P-256 with SHA-256, as the polymorphic ES256 (-7) or
 # the fully specified ESP256 (-9) (HAIP 1.0 §7: "COSE algorithm identifier -7 or -9"); and for the issuer's, those
 # and ES384 (-35) and ES512 (-36), which ISO/IEC 18013-5 has a reader support. Each with its curve and hash.
@@ -89,7 +96,11 @@ ALG, CRIT, X5CHAIN = 1, 2, 33
 # a reader should support it in the protected one: it is taken from either, never from both. x5u is never fetched.
 PROTECTED = frozenset({1, 3, 4, 15, 16, 33, 34, 35})
 X5T = 34
-TDATE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+# A validity date: UTC, written with Z. ISO/IEC 18013-5 §9.1.2.4 has no fraction of a second there, and issuers in
+# use write one all the same (the EU reference issuer: 2025-12-19T08:03:22.321379844Z): up to nine digits are read
+# and take no part in what is decided, which is in whole seconds with LEEWAY around them. An offset is still
+# refused: Z is the one way to say UTC, and two readers never differ over it.
+TDATE = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z")
 FULL_DATE = 1004  # RFC 8943
 # The tags the reader takes; any other is refused where it is read: 0 (tdate) and 1004 (full-date) in data elements,
 # 18 (COSE_Sign1), 24 (embedded CBOR) and 61 (CWT, RFC 8392 §6) around what is signed. A bignum (2, 3), an epoch date
@@ -346,13 +357,15 @@ class Mso:
 
 
 def _tdate(value: Any) -> float:
-    """A tdate (#6.0) of whole seconds in UTC, as ISO/IEC 18013-5 §9.1.2.4 writes it: YYYY-MM-DDTHH:MM:SSZ."""
+    """A tdate (#6.0) in UTC, as ISO/IEC 18013-5 §9.1.2.4 writes it, YYYY-MM-DDTHH:MM:SSZ, or with the fraction of
+    a second some issuers add (TDATE): its whole second, the fraction dropped."""
     if not isinstance(value, Tag) or value.number != 0 or not isinstance(value.value, str):
         raise CborError("a date that is not a tdate")
-    if not TDATE.fullmatch(value.value):
-        raise CborError("a tdate with fractions or an offset")
+    read = TDATE.fullmatch(value.value)
+    if read is None:
+        raise CborError("a tdate with an offset, or not of the form YYYY-MM-DDTHH:MM:SS[.fraction]Z")
     try:
-        return dt.datetime.fromisoformat(value.value.replace("Z", "+00:00")).timestamp()
+        return dt.datetime.fromisoformat(f"{read.group(1)}+00:00").timestamp()
     except ValueError as exc:
         raise CborError("a tdate that is no time") from exc
 
@@ -520,9 +533,10 @@ class MdocPresented(Presented):
 
 def document_signer(leaf: x509.Certificate, entry: IssuerEntry) -> bool:
     """Whether the leaf has the profile of a document signer (ISO/IEC 18013-5 Table B.3) for the entry: a key usage
-    for digital signatures and not for certificates or CRLs, the extended key usage id-mdl-kp-mdlDS, and no other
-    extended key usage than the entry's eku. Where the entry names one, its name in the subjectAltName, exactly."""
-    allowed = frozenset({MDOC_DS, ISO_23220_DS}) | entry.eku
+    for digital signatures and not for certificates or CRLs, the extended key usage of a document signer
+    (id-mdl-kp-mdlDS, or a PID provider's id-eudi-iso-pid-kp-DS: DS_PURPOSES), and no other extended key usage
+    than the entry's eku. Where the entry names one, its name in the subjectAltName, exactly."""
+    allowed = DS_PURPOSES | {ISO_23220_DS} | entry.eku
     names = [entry.name] if entry.name else []
     if names and not has_profile(leaf, names, allowed):
         return False
@@ -533,7 +547,7 @@ def document_signer(leaf: x509.Certificate, entry: IssuerEntry) -> bool:
         return False
     if not usage.digital_signature or usage.key_cert_sign or usage.crl_sign:
         return False
-    return MDOC_DS in purposes and purposes <= allowed
+    return bool(purposes & DS_PURPOSES) and purposes <= allowed
 
 
 def signer_purpose(leaf: x509.Certificate) -> bool:
@@ -546,7 +560,7 @@ def signer_purpose(leaf: x509.Certificate) -> bool:
         return False
     except Exception:  # noqa: BLE001 - an extension that does not parse is taken for the purpose it may hold
         return True
-    return bool({purpose.dotted_string for purpose in purposes} & {MDOC_DS, ISO_23220_DS})
+    return bool({purpose.dotted_string for purpose in purposes} & (DS_PURPOSES | {ISO_23220_DS}))
 
 
 def issuer_of(
@@ -831,6 +845,13 @@ def _judge(
             claims.setdefault(space, {})[element] = to_json(values[space][element])
     except (ValueError, RecursionError) as exc:
         raise Refused("disclosure") from exc
+    # The issuer's country, as its entry records it: the document signer's, and every issuing_country shown.
+    held_to_country(
+        presented.entry,
+        leaf,
+        [items["issuing_country"] for items in values.values() if "issuing_country" in items],
+        [items["issuing_jurisdiction"] for items in values.values() if "issuing_jurisdiction" in items],
+    )
     if presented.revocation == "stale":
         raise Refused("status_stale", outcome="try_again")
     if presented.revocation != "good":
@@ -854,7 +875,9 @@ def _judge(
     if state != "valid":
         raise Refused("status_unavailable", outcome="try_again")
     # Who the issuer is, as the operator named it: the entry's name, or its id (an mdoc has no iss).
-    return Accepted(claims, presented.entry.name or presented.entry.id, state, presented.entry.id)
+    return Accepted(
+        claims, presented.entry.name or presented.entry.id, state, presented.entry.id, presented.entry.country
+    )
 
 
 def sample_signer(sample: str) -> x509.Certificate | None:
@@ -898,6 +921,9 @@ def check_sample(entry: IssuerEntry, sample: str, now: float, authorities: bool)
         return "the sample is not of a document type the entry grants"
     if issuer_of(chain, [entry], dt.datetime.fromtimestamp(now, dt.UTC)) is None:
         return "the sample's certificate chain, name or document signer profile is not the entry's"
+    wrong = sample_country(entry, chain[0], _sample_issuing_country(held) if entry.country else [])
+    if wrong:
+        return wrong
     if revocation_unreadable(chain, entry.anchors):
         return (
             "a certificate of the sample names a revocation list this verifier cannot read (it reads a complete "
@@ -914,6 +940,25 @@ def check_sample(entry: IssuerEntry, sample: str, now: float, authorities: bool)
                 return None
         return "no certificate of the sample names one of the entry's roots as its authority key identifier"
     return None
+
+
+def _sample_issuing_country(issuer_signed: dict[str, Any]) -> list[Any]:
+    """Every issuing_country a sample's IssuerSigned holds, in any namespace; none when its items do not read (the
+    sample's other checks are not this one's)."""
+    try:
+        spaces = issuer_items(issuer_signed.get("nameSpaces", {}))
+    except CborError:
+        return []
+    found: list[Any] = []
+    for items in spaces.values():
+        for item in items:
+            try:
+                fields = _fields(read(item.inner), ITEM)
+            except CborError:
+                continue
+            if fields.get("elementIdentifier") == "issuing_country":
+                found.append(fields.get("elementValue"))
+    return found
 
 
 # What a wallet does with an mdoc it holds: for the simulated wallet (wallet.py), the probe and the tests.

@@ -451,6 +451,7 @@ def test_the_till_and_the_log_do_not_say_why_a_card_was_not_taken(
         "revoked",
         "suspended",
         "rule",
+        "issuer_country",
     }
     api = start(client)
     _, request, _ = fetched(client, api)

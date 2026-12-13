@@ -42,7 +42,7 @@ from cunho.signer import (
     read_pin,
 )
 
-from .helpers import Pki, Wallet, certificate, pem, production_kwargs
+from .helpers import Clock, Pki, Wallet, certificate, pem, production_kwargs
 
 boto3 = pytest.importorskip("boto3")
 pkcs11 = pytest.importorskip("pkcs11")
@@ -382,10 +382,11 @@ def test_an_empty_chain_stops_the_start(hsm: dict[str, Path]) -> None:
 
 
 def test_production_starts_with_every_key_in_the_hsm(
-    hsm: dict[str, Path], pki: Pki, tmp_path: Path, wallet_for: Callable[[Issuer], Wallet]
+    hsm: dict[str, Path], pki: Pki, tmp_path: Path, wallet_for: Callable[[Issuer], Wallet], clock: Clock
 ) -> None:
     """A PID provider in production with its credential, status and mdoc keys in the HSM, and the access
-    certificate's too: no file key anywhere, and a credential issued through it verifies."""
+    certificate's too: no file key anywhere, and a credential issued through it verifies. On the tests' clock:
+    the test PKI's list of wallet providers is dated by it, and has had its next update by the real one."""
     keys = {
         "signing_key": Path("pkcs11:token=cunho;object=issuer"),
         "status_signing_key": Path("pkcs11:token=cunho;object=status"),
@@ -401,8 +402,8 @@ def test_production_starts_with_every_key_in_the_hsm(
     for file_key in ("status_signing_key", "mdoc_signing_key", "access_signing_key"):
         settings = Settings(**production_kwargs(pki, tmp_path, **{**keys, file_key: pki.root / "status.key"}))
         with pytest.raises(ConfigError, match=f"{file_key} must be a pkcs11: or aws-kms: key"):
-            Issuer(settings)
-    issuer = Issuer(Settings(**production_kwargs(pki, tmp_path, **keys)))
+            Issuer(settings, clock=clock)
+    issuer = Issuer(Settings(**production_kwargs(pki, tmp_path, **keys)), clock=clock)
     signers = issuer.signers
     assert all(isinstance(s, Pkcs11Signer) for s in (signers.credentials, signers.status, signers.mdoc, signers.access))
 
@@ -423,6 +424,74 @@ def test_a_credential_signed_in_the_hsm_verifies(
     assert json.loads(b64u_decode(header))["alg"] == "ES256"
     raw = b64u_decode(signature)
     assert verifies(leaf_key(pki.root / "signing.pem"), hashes.SHA256(), f"{header}.{payload}".encode(), raw)
+
+
+def test_production_with_its_keys_in_the_hsm_holds_the_rules_of_a_pid(
+    hsm: dict[str, Path], pki: Pki, tmp_path: Path, clock: Clock
+) -> None:
+    """A PID provider in production with no key in a file, over HTTP: no PID offered without a transaction code
+    or with one five tries could find, none of another country, and with its code a PID in both formats whose
+    signatures, made inside the token, verify as a relying party verifies them."""
+    from fastapi.testclient import TestClient
+
+    from cunho.app import create_app
+
+    from .helpers import ISSUER, PID_CONFIG, PID_SUBJECT
+    from .statuslists import KA_STATUS_LIST, ServedStatus, StatusSigner
+    from .test_mdoc import read_mdoc
+
+    mdoc_config = "eu.europa.ec.eudi.pid_mdoc"
+    keys = {
+        "signing_key": Path("pkcs11:token=cunho;object=issuer"),
+        "status_signing_key": Path("pkcs11:token=cunho;object=status"),
+        "mdoc_signing_key": Path("pkcs11:token=cunho;object=mdoc"),
+        "access_signing_key": Path("pkcs11:token=cunho;object=access"),
+        "access_signing_chain": pki.root / "access.pem",
+        "access_trust_anchors": pki.root / "issuer-root.pem",
+        "pkcs11_module": hsm["module"],
+        "pkcs11_pin_file": hsm["pin"],
+    }
+    (tmp_path / "m.key").write_bytes(b"k" * 32)
+    (tmp_path / "m.key").chmod(0o600)
+    lists = StatusSigner.under(pki.wallet_ca, pki.wallet_ca_key)
+    served = ServedStatus({KA_STATUS_LIST: lists.token(KA_STATUS_LIST)})
+    issuer = Issuer(Settings(**production_kwargs(pki, tmp_path, **keys)), clock=clock, fetcher=served)
+    signers = issuer.signers
+    assert issuer.settings.production
+    assert all(isinstance(s, Pkcs11Signer) for s in (signers.credentials, signers.status, signers.mdoc, signers.access))
+    both = [PID_CONFIG, mdoc_config]
+    with TestClient(create_app(issuer=issuer, background_maintenance=False), base_url=ISSUER) as client:
+        person = Wallet(client, pki, clock)
+
+        def offer(subject: dict[str, Any] = PID_SUBJECT, **body: Any) -> Any:
+            return person.admin("offers", {"credential_configuration_ids": both, "subject": subject, **body})
+
+        refused = offer()
+        assert refused.status_code == 400 and "needs a transaction code" in refused.json()["error_description"]
+        short = offer(tx_code_length=4)
+        assert short.status_code == 400 and "tx_code_length of at least 6" in short.json()["error_description"]
+        elsewhere = {k: v for k, v in PID_SUBJECT.items() if k != "issuing_jurisdiction"} | {"issuing_country": "EE"}
+        other = offer(elsewhere, tx_code_length=6)
+        assert other.status_code == 400 and "signing certificate names PT" in other.json()["error_description"]
+        made = offer(tx_code_length=6)
+        assert made.status_code == 201 and len(made.json()["tx_code"]) == 6
+        person.get_token(made.json())
+        as_sd_jwt = person.issue(config=PID_CONFIG)
+        as_mdoc = person.issue(config=mdoc_config)
+        assert (as_sd_jwt.status_code, as_mdoc.status_code) == (200, 200), (as_sd_jwt.text, as_mdoc.text)
+    header, payload, signature = as_sd_jwt.json()["credentials"][0]["credential"].split("~")[0].split(".")
+    signed = f"{header}.{payload}".encode()
+    assert verifies(leaf_key(pki.root / "signing.pem"), hashes.SHA256(), signed, b64u_decode(signature))
+    assert json.loads(b64u_decode(payload))["iss"] == ISSUER
+    mso, elements, _ = read_mdoc(as_mdoc.json()["credentials"][0]["credential"], pki)
+    assert mso["docType"] == "eu.europa.ec.eudi.pid.1"
+    assert elements["eu.europa.ec.eudi.pid.1"]["issuing_country"] == "PT"
+    # And its status list, signed by the status key in the token, under the status certificate.
+    issuer.status.publish()
+    listed = issuer.status.token("1") if hasattr(issuer.status, "token") else None
+    if listed is not None:
+        head, body, raw = listed.split(".")
+        assert verifies(leaf_key(pki.root / "status.pem"), hashes.SHA256(), f"{head}.{body}".encode(), b64u_decode(raw))
 
 
 # ---------------------------------------------------------------- AWS KMS

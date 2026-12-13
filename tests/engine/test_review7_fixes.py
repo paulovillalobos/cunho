@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 from fastapi.testclient import TestClient
 
 from cunho import audit as audit_module
@@ -25,12 +26,14 @@ from cunho.service import Issuer, Signers
 from cunho.settings import Settings
 from cunho.signer import FileSigner
 from cunho.store import SqliteStore
+from eudi_probe.jose import EcKey
 
 from .helpers import (
     ADMIN_TOKEN,
     ISSUER,
     KA_POLICY,
     PID_CONFIG,
+    SCHEME_OPERATOR,
     START,
     Clock,
     Host,
@@ -39,8 +42,10 @@ from .helpers import (
     access_signer,
     certificate,
     mdoc_signer,
+    pem,
     production_kwargs,
     settings_kwargs,
+    wallet_providers_list,
 )
 from .test_review4_fixes import _env
 from .test_review5_revocation import NATIONAL, two_configurations
@@ -286,7 +291,22 @@ def test_production_starts_on_a_new_store_with_a_host_clock(
     (tmp_path / "m.key").chmod(0o600)
     named = service_module.HostClock(boot=lambda: "boot-1", synced=lambda: True)
     monkeypatch.setattr(service_module, "HostClock", lambda: named)
-    kwargs = production_kwargs(pki, tmp_path)
+    # This test runs on the wall clock, so the list of wallet providers is one issued today: the test PKI's own is
+    # dated by the tests' clock and has had its next update by now.
+    lote_key = EcKey.generate()
+    lote_name = x509.Name(
+        [
+            x509.NameAttribute(NameOID.COUNTRY_NAME, "EU"),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, SCHEME_OPERATOR),
+            x509.NameAttribute(NameOID.COMMON_NAME, "Test LoTE Signer"),
+        ]
+    )
+    lote_signer = certificate("Test LoTE Signer", lote_key.private, name=lote_name)
+    (tmp_path / "lote-signer.pem").write_bytes(pem(lote_signer))
+    today = wallet_providers_list(lote_key, lote_signer, pki.wallet_ca, now=time.time())
+    (tmp_path / "wallet-providers.lote").write_text(today)
+    lote = {"lote_path": tmp_path / "wallet-providers.lote", "lote_signer": tmp_path / "lote-signer.pem"}
+    kwargs = production_kwargs(pki, tmp_path, **lote)
     issuer = Issuer(Settings(**kwargs), signers=signers, clock=time.time)
     assert issuer.store.get("maintenance", "clock:boot-1") is not None, "the watch laid a base, under its boot"
     again = Issuer(Settings(**{**kwargs, "audit_anchor_init": False}), signers=signers, clock=time.time)

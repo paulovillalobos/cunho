@@ -128,6 +128,16 @@ class IssuerEntry:
     # The keys a W3C credential issuer known by its DID signs its status lists with, with no certificate
     # (status.signer_keys, jwtvc.py): each a list signer's, so it signs no credential of any entry, ever.
     status_keys: frozenset[str] = frozenset()
+    # The country whose issuer this is, as the operator recorded it (ISO 3166-1 alpha-2, upper case; required of a
+    # pid entry): the country its signing certificate names, where it names one, and the only issuing_country a
+    # credential of the entry may show (held_to_country). A verdict gives it as issuer_country: which country's
+    # issuer signed is the entry's to say, never the credential's.
+    country: str = ""
+    # Whether the operator recorded that this issuer's credentials may show any issuing_country (country_claim:
+    # any): a test issuer that signs as one country and writes whatever country its tester typed (the EU reference
+    # issuer, whose certificates name UT). The certificate is still held to the entry's country, and the verdict's
+    # issuer_country is still the entry's.
+    any_country_claim: bool = False
     # The chain of the sample credential the entry was loaded with, where it was read: asked again with every entry
     # of the file (parties.names_apart), so what an answer would refuse is refused when the file loads.
     sample_chain: tuple[x509.Certificate, ...] = field(default=(), compare=False, repr=False)
@@ -182,6 +192,39 @@ class Accepted:
     issuer: str  # the iss of the entry that matched
     status: str
     entry: str = ""  # the id of that entry: who the issuer is, as the operator named it
+    country: str = ""  # the country the operator recorded for that entry, where it recorded one
+
+
+def country_of(cert: x509.Certificate) -> str | None:
+    """The one country a certificate names in its subject (countryName), in upper case; None when it names none,
+    or more than one."""
+    named = cert.subject.get_attributes_for_oid(x509.NameOID.COUNTRY_NAME)
+    if len(named) != 1 or not isinstance(named[0].value, str):
+        return None
+    return named[0].value.upper()
+
+
+def held_to_country(
+    entry: IssuerEntry, leaf: x509.Certificate, shown: Iterable[Any], regions: Iterable[Any] = ()
+) -> None:
+    """An issuer is one country's: an entry that records its country takes no credential whose signing certificate
+    names another, none that shows another as its issuing_country (shown: every issuing_country the presentation
+    opened, asked for or not), and none that shows an issuing_jurisdiction outside it (regions: an ISO 3166-2
+    code begins with its country's, PT-03). A provider under an accepted root could otherwise sign a credential
+    that says it is another Member State's, and a party that reads the claim would take its holder for that
+    State's. Raises Refused("issuer_country"). A credential that shows neither has none to compare: the verdict's
+    issuer_country is the entry's own record either way. An entry without a country holds nothing to this."""
+    if not entry.country:
+        return
+    named = country_of(leaf)
+    if named is not None and named != entry.country:
+        raise Refused("issuer_country")
+    if entry.any_country_claim:
+        return
+    if any(value != entry.country for value in shown):
+        raise Refused("issuer_country")
+    if any(not isinstance(value, str) or not value.startswith(f"{entry.country}-") for value in regions):
+        raise Refused("issuer_country")
 
 
 def _decode(segment: str) -> Any:
@@ -557,6 +600,9 @@ def check_sample(entry: IssuerEntry, sample: str, now: float, authorities: bool)
         )
     if issuer_of(chain, payload.get("iss"), [entry], dt.datetime.fromtimestamp(now, dt.UTC)) is None:
         return "the sample's certificate chain, name, key usage or iss is not the entry's"
+    wrong = sample_country(entry, chain[0], sample_issuing_country(payload, sample) if entry.country else [])
+    if wrong:
+        return wrong
     if revocation_unreadable(chain, entry.anchors):
         return (
             "a certificate of the sample names a revocation list this verifier cannot read (it reads a complete "
@@ -573,6 +619,33 @@ def check_sample(entry: IssuerEntry, sample: str, now: float, authorities: bool)
                 return None
         return "no certificate of the sample names one of the entry's roots as its authority key identifier"
     return None
+
+
+def sample_country(entry: IssuerEntry, leaf: x509.Certificate, shown: Iterable[Any]) -> str | None:
+    """What a sample shows to be wrong with an entry's country; None when nothing is (held_to_country, said for
+    the operator)."""
+    if not entry.country:
+        return None
+    named = country_of(leaf)
+    if named is not None and named != entry.country:
+        return f"the sample's signing certificate names the country {named}, not the entry's ({entry.country})"
+    other = [] if entry.any_country_claim else [value for value in shown if value != entry.country]
+    if other:
+        return (
+            f"the sample's issuing_country is not the entry's country ({entry.country}); for a test issuer that "
+            "writes any country, say country_claim: any"
+        )
+    return None
+
+
+def sample_issuing_country(payload: dict[str, Any], sample: str) -> list[Any]:
+    """Every issuing_country an SD-JWT VC sample holds, in the clear or in a disclosure that comes with it; none
+    when its disclosures do not read (the sample's other checks are not this one's)."""
+    try:
+        claims = _reveal(payload, [part for part in sample.strip().split("~")[1:] if part and part.count(".") != 2])
+    except (TypeError, ValueError, RecursionError, Refused):
+        return []
+    return [claims["issuing_country"]] if "issuing_country" in claims else []
 
 
 def _x5c(header: dict[str, Any]) -> list[x509.Certificate]:
@@ -835,6 +908,13 @@ def judge(
     # The value type the query declares for a claim: a value of another type is not what the party asked for.
     if any(not paths.fits(kind, value, "dc+sd-jwt") for path, kind in value_types for value in paths.at(claims, path)):
         raise Refused("disclosure")
+    # The issuer's country, as its entry records it: the certificate's, and the issuing_country the card shows.
+    held_to_country(
+        presented.entry,
+        presented.chain[0],
+        [claims[name] for name in ("issuing_country",) if name in claims],
+        [claims[name] for name in ("issuing_jurisdiction",) if name in claims],
+    )
     # Whether the issuer's own certificates are revoked, where one names a CRL distribution point: not known now
     # is try_again, as a status list's is, never accepted.
     if presented.revocation == "stale":
@@ -854,7 +934,7 @@ def judge(
         raise Refused(state)
     if state != "valid":
         raise Refused("status_unavailable", outcome="try_again")
-    return Accepted(shown, str(payload.get("iss", "")), state, presented.entry.id)
+    return Accepted(shown, str(payload.get("iss", "")), state, presented.entry.id, presented.entry.country)
 
 
 def fetched_status(fetch_status: Callable[[str], str | None], revocation: ChainCheck | None = None) -> StatusLookup:
