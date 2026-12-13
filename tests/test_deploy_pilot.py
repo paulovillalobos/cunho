@@ -19,6 +19,7 @@ import tarfile
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -1290,7 +1291,7 @@ SECOND_HOST_CADDYFILE = second_host_caddyfile()
 
 
 def host(
-    tmp_path: Path, *args: str, files: dict[str, str] | None = None, **changes: str | None
+    tmp_path: Path, *args: str, files: dict[str, str] | None = None, **changes: Any
 ) -> subprocess.CompletedProcess[str]:  # noqa: E501
     """host-check.sh with HOST_OK's stand-ins, each changed as `changes` says (None: that command is not there)."""
     bin_ = tmp_path / "hostbin"

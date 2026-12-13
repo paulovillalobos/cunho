@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import sys
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -163,7 +164,7 @@ def test_a_party_certificate_lives_90_days_and_never_past_the_party_s_last_day(p
     request = node.run("cert", "request", "cantina").encode()
     now = dt.datetime.now(dt.UTC).replace(microsecond=0)  # (a certificate's times are whole seconds)
 
-    def lives(**more: object) -> dt.timedelta:
+    def lives(**more: Any) -> dt.timedelta:
         leaf = x509.load_pem_x509_certificate(pilot_root.sign(offline, request, PASSPHRASE, yes, now, **more))
         return leaf.not_valid_after_utc - now
 

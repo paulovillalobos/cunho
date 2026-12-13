@@ -4,6 +4,7 @@ Portugal issued a PID that said EE, and a second wallet that had only read an of
 
 from __future__ import annotations
 
+import functools
 import logging
 from collections.abc import Callable
 from pathlib import Path
@@ -130,7 +131,7 @@ def test_production_offers_no_pid_by_pre_authorized_code_without_a_transaction_c
     # A code that five tries could find once in two thousand is little better than none.
     for short in (4, 5):
         raised_by(
-            lambda short=short: issuer.create_offer({**body, "tx_code_length": short}, "admin"),
+            functools.partial(issuer.create_offer, {**body, "tx_code_length": short}, "admin"),
             "ISS.SUBJECT.ENTITLEMENT",
             "no more than 1 chance in 100,000 of guessing it: with 5 attempts (tx_code_max_attempts), a tx_code_length "
             "of at least 6",

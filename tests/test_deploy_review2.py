@@ -87,7 +87,8 @@ def node_for_deploy(tmp_path: Path) -> tuple[dict[str, str], Path]:
 def test_root_scripts_refuse_a_tree_that_is_not_exactly_the_verified_tag(tmp_path: Path) -> None:
     env, _ = node_for_deploy(tmp_path)
     restart = [str(released(env) / "deploy.sh"), "restart"]
-    assert "the deploy mark is there as it starts" in (run(restart, env) and (tmp_path / "stub.log").read_text())
+    run(restart, env)
+    assert "the deploy mark is there as it starts" in (tmp_path / "stub.log").read_text()
     # A file the tag does not have, in the clone: nothing runs.
     (released(env) / "extra.sh").write_text("echo planted\n")
     assert "has changes or files the tag v1 does not have" in run(restart, env, 1).stderr
@@ -240,7 +241,7 @@ def test_a_tail_of_a_file_that_grows_while_it_is_read_is_no_error(tmp_path: Path
     log = folder / "operator.log"
     log.write_bytes(b"a" * 100 + b"\n" + b"b" * 50 + b"\n")
     real_read = os.read
-    grew = []
+    grew: list[int] = []
 
     def growing(fd: int, size: int) -> bytes:
         if not grew:

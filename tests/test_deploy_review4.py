@@ -485,20 +485,31 @@ def test_the_retention_watch_counts_from_the_yearly_closing(tmp_path: Path) -> N
 def test_host_check_says_what_the_automatic_updates_leave(tmp_path: Path) -> None:
     good = host(tmp_path)
     assert good.returncode == 0 and "holds      updates: Docker Engine, containerd and runc are current" in good.stdout
-    docker = host(tmp_path, **{"apt-get": "echo 'Inst docker-ce [5:27.0.1-1] (5:27.0.3-1 Docker CE:noble [amd64])'"})
+    docker = host(
+        tmp_path, files=None, **{"apt-get": "echo 'Inst docker-ce [5:27.0.1-1] (5:27.0.3-1 Docker CE:noble [amd64])'"}
+    )
     assert docker.returncode == 1 and "Docker's packages wait: docker-ce 5:27.0.3-1" in docker.stdout
-    kept = host(tmp_path, **{"apt-get": "printf 'The following packages have been kept back:\\n  openssh-server\\n'"})
+    kept = host(
+        tmp_path,
+        files=None,
+        **{"apt-get": "printf 'The following packages have been kept back:\\n  openssh-server\\n'"},
+    )
     assert kept.returncode == 1 and "held back: openssh-server" in kept.stdout
     prompt = host(
         tmp_path,
+        files=None,
         **{"unattended-upgrade": "echo 'openssh-server has conffile prompt and needs to be upgraded manually'"},
     )  # noqa: E501
     assert prompt.returncode == 1 and "conffile prompt" in prompt.stdout
     # Trial 1, finding 1: unattended-upgrades 2.9.1 prints its (empty) list on every dry run; empty is none.
-    empty = host(tmp_path, **{"unattended-upgrade": "echo 'Packages blacklist due to conffile prompts: []'"})
+    empty = host(
+        tmp_path, files=None, **{"unattended-upgrade": "echo 'Packages blacklist due to conffile prompts: []'"}
+    )
     assert empty.returncode == 0 and "holds      updates: no package waits on a conffile prompt" in empty.stdout
     named = host(
-        tmp_path, **{"unattended-upgrade": "echo \"Packages blacklist due to conffile prompts: ['openssh-server']\""}
+        tmp_path,
+        files=None,
+        **{"unattended-upgrade": "echo \"Packages blacklist due to conffile prompts: ['openssh-server']\""},
     )
     assert named.returncode == 1 and "openssh-server" in named.stdout
     second = host(tmp_path, "second-host", files=None, **{

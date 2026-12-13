@@ -88,7 +88,7 @@ def test_a_pid_that_says_another_country_is_refused_whoever_signed_it(pki: Pki) 
     entry = dataclasses.replace(sd_jwt_entry(pki), country="PT")
     status = {"status_list": {"uri": f"{ISSUER}/status/1", "idx": 3}}
     payload = {"iss": ISSUER, "vct": PID_VCT, "status": status, "family_name": "Silva", "issuing_country": "EE"}
-    judged = {"vct": PID_VCT, "status": valid, "now": float(START)}
+    judged: dict[str, Any] = {"vct": PID_VCT, "status": valid, "now": float(START)}
     forged = Presented(payload, [], [pki.issuer_leaf], entry)
     assert code(check.judge, forged, wanted=["family_name"], **judged) == "issuer_country"
     assert code(check.judge, forged, wanted=["family_name", "issuing_country"], **judged) == "issuer_country"
@@ -269,7 +269,7 @@ def test_one_issuer_s_unreadable_list_closes_nothing_to_the_others(
     closed = client.post("/v1/parties/cantina/requests", json={"query": "only-other"}, **start)
     assert (closed.status_code, closed.json()) == (503, {"detail": "not_ready"})
     with against(issued, monkeypatch):
-        client.app.state.statuses.refresh()  # type: ignore[attr-defined] - the lists again, on the issuer's clock
+        client.app.state.statuses.refresh()  # type: ignore[attr-defined]  # (the lists again, on the issuer's clock)
         made = client.post("/v1/parties/cantina/requests", json={"query": "either"}, **start)
         assert made.status_code == 201, made.text
         answer(client, issued, made.json()["link"])

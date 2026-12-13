@@ -49,7 +49,8 @@ def hook_with_recorder(tmp_path: Path, role: str = "second-host", quiet: str = "
 def recorded(record: Path) -> tuple[list[str], dict[str, str]] | None:
     for _ in range(50):
         if record.exists() and record.read_text():
-            return eval(record.read_text())  # type: ignore[no-any-return]  # noqa: S307 - the stand-in's repr
+            found: tuple[list[str], dict[str, str]] = eval(record.read_text())  # noqa: S307 - the stand-in's repr
+            return found
         time.sleep(0.1)
     return None
 

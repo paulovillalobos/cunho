@@ -10,6 +10,7 @@ import re
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 from tests.test_deploy_pilot import (
     PILOT,
@@ -236,7 +237,9 @@ def test_the_two_example_party_files_of_4_1_are_whole_and_of_the_forms_verifier_
         for query in document["queries"].values():
             if query.get("format") == "mso_mdoc":
                 assert "vct" not in query and query["namespace"]
-                asked = {("mso_mdoc", query["doctype"], (query["namespace"], claim)) for claim in query["claims"]}
+                asked: set[tuple[Any, ...]] = {
+                    ("mso_mdoc", query["doctype"], (query["namespace"], claim)) for claim in query["claims"]
+                }
             else:
                 asked = {("dc+sd-jwt", query["vct"], (claim,)) for claim in query["claims"]}
             assert asked <= registered, asked - registered

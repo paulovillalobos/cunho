@@ -230,7 +230,8 @@ def test_a_callback_that_is_not_one_https_url_does_not_load(pki: Pki, tmp_path: 
 
 class Clock:
     def __init__(self) -> None:
-        self.now, self.slept = 1000.0, []  # type: list[float]
+        self.now = 1000.0
+        self.slept: list[float] = []
 
     def time(self) -> float:
         return self.now
@@ -241,7 +242,9 @@ class Clock:
 
 
 def test_a_callback_is_tried_three_times_within_the_minute_and_then_dropped() -> None:
-    clock, said, tried = Clock(), [], []  # type: Clock, list[str], list[bytes]
+    clock = Clock()
+    said: list[str] = []
+    tried: list[bytes] = []
     answers = iter([False, True])
 
     def send(url: str, body: bytes) -> bool:
