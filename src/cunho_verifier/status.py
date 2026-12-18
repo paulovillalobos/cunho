@@ -56,6 +56,7 @@ MAX_TOKEN = 256 * 1024  # bytes of a status token as it is fetched
 MIN_INTERVAL = 30  # seconds: no listed issuer makes us fetch more often
 MAX_INTERVAL = 300
 RETRIES = (6, 12, 24)  # seconds after a failed refresh, and then every MIN_INTERVAL until one succeeds
+LIVE_AGE = 1.0  # seconds old a copy may be when a live_status query judges by it; older, it is fetched again first
 NOT_READY_AFTER = 60  # seconds a list may be not fresh before the queries that use it stop taking presentations
 WORKERS = 8
 Key = tuple[str, str, str]  # party, issuer entry, list URI
@@ -700,6 +701,7 @@ class Statuses:
         self._running: list[concurrent.futures.Future[None]] = []
         self._known: set[Key] | None = None  # the lists wanted when the store was last cleared of the others
         self._lock = threading.Lock()
+        self._live: dict[Key, threading.Lock] = {}  # one live fetch of a list at a time; the others wait for it
         self._pool = concurrent.futures.ThreadPoolExecutor(WORKERS, thread_name_prefix="status")
 
     @staticmethod
@@ -849,6 +851,27 @@ class Statuses:
             self._known = set(wanted)
         if wait:
             concurrent.futures.wait(started)
+
+    def live(self, party: str, entries: Sequence[str], now: float | None = None) -> None:
+        """For a query with live_status: every list of the party's named entries whose copy was checked more than
+        LIVE_AGE seconds ago is fetched again, now, before the response is judged. Responses that arrive together
+        wait for one fetch of a list, not one each. A fetch that fails changes nothing: the copy held judges as
+        before, by its own ages, so an issuer's host that is down makes this no less safe than without it."""
+        wanted = self._wanted()
+        for key, want in wanted.items():
+            if key[0] != party or key[1] not in entries:
+                continue
+            with self._lock:
+                gate = self._live.setdefault(key, threading.Lock())
+            with gate:
+                at = time.time() if now is None else now
+                held = self.copy(key, want.entry)
+                if held is not None and -LEEWAY <= at - held.checked <= LIVE_AGE:
+                    continue  # fetched by another response a moment ago
+                try:
+                    self.refresh_one(key, want, at)
+                except Exception as exc:  # noqa: BLE001 - the copy held still judges, as without live_status
+                    log(f"a live fetch failed ({type(exc).__name__})")
 
     def refresh(self) -> None:
         """Every wanted list, fetched now, whatever its schedule: for a start, and for the tests. A refresh that is

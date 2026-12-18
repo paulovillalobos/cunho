@@ -3666,6 +3666,7 @@ def create_app(
             str(asks.get("namespace", "")),
             tuple((path(step), str(kind)) for step, kind in asks.get("value_types", ())),
             tuple(tuple(str(kind) for kind in held) for held in asks.get("type_values", ())),
+            asks.get("live_status") is True,
         )
         if party is None:
             return None
@@ -5041,7 +5042,10 @@ def create_app(
                 return SESSION_OVER
             _, query, entries = found
             vct, wanted, equal, dates = query.vct, list(query.claims), query.equal, query.dates
-            # A party's credentials are judged from the lists fetched and verified before: nothing is fetched here.
+            # A party's credentials are judged from the lists fetched and verified before; a query with live_status
+            # first has them fetched again when they are more than a second old.
+            if query.live_status:
+                statuses.live(session.party, [entry.id for entry in entries])
             status = statuses.lookup(session.party, query.max_status_age, lambda: signer_pending.append(True))
             shown = query.till_display if session.till else None
             typed = query.value_types

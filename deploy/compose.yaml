@@ -57,9 +57,11 @@ x-cunho-env: &cunho-env
   CUNHO_STORE_PATH: /data/store.db
   CUNHO_AUDIT_ANCHOR_PATH: /data/audit.anchor
   CUNHO_AUDIT_RETENTION_DAYS: "365"
-  # A demo: a revocation shows at the next publication, and a demo credential lives 30 days at most.
+  # A demo: a revocation shows at the next publication, a second later at most, and a demo credential lives 30
+  # days at most. The demo till fetches the list when a card arrives (a party's query, with live_status), so a card
+  # shown a second after it was revoked is refused.
   CUNHO_STATUS_REVOCATION_JITTER: "0"
-  CUNHO_STATUS_PUBLISH_INTERVAL: "60"
+  CUNHO_STATUS_PUBLISH_INTERVAL: "1"
   CUNHO_CREDENTIAL_VALIDITY_DAYS: "30"
   CUNHO_DEFERRED_INTERVAL: "5"
   CUNHO_DISPLAY_NAME: FOAAP demo issuer

@@ -683,6 +683,14 @@ third of `max_issued_age`, or five minutes, whichever is least, and never more o
 A refresh that fails is tried again after 6, 12 and 24 seconds and then every 30. A token older than the one held
 is a failed refresh: nothing is replaced.
 
+A query may set `"live_status": true`. Then, when a wallet's response arrives, every list of the entries the query
+accepts whose copy was checked more than a second ago is fetched again first, and the response is judged by what
+comes back. A revocation then counts from the moment its issuer publishes it, not from the refresher's next look,
+which can be minutes later. Responses that arrive together wait for one fetch of a list, not one each. A fetch that
+fails changes nothing: the copy held judges, by its own ages, as without the option. The price is privacy and load:
+the issuer's host sees a fetch each time the party judges a credential (when, not which one), so it is off unless
+the party asks for it, and fits a party that runs its issuer itself, as the demo does.
+
 A copy is used only under the entry it was verified under. When an entry's roots or signers change, what was
 verified before is dropped at once and the list is fetched again, so a signer that is no longer trusted stops
 deciding the moment the file is edited.

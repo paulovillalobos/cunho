@@ -197,6 +197,10 @@ class Query:
     # For a W3C credential (jwt_vc_json), vct holds the type the query asks (type in the file), and type_values the
     # sets of DCQL meta.type_values, each holding it: the credential's type must hold every value of one of them.
     type_values: tuple[tuple[str, ...], ...] = ()
+    # Whether a response waits for its lists to be fetched again when the copies held are more than LIVE_AGE seconds
+    # old: a revocation then counts from the moment its issuer publishes it, not from the refresher's next look. The
+    # issuer sees when the party judges a credential (not which one), so it is off unless the party asks for it.
+    live_status: bool = False
 
 
 @dataclass(frozen=True)
@@ -873,7 +877,7 @@ def _query(
     # An SD-JWT VC is asked by its vct; an mdoc by its doctype and the one namespace its claims are elements of; a
     # W3C credential by its type (and the sets of types the wallet is sent, which hold it).
     asked = {"dc+sd-jwt": {"vct"}, "mso_mdoc": {"doctype"}, jwtvc.FORMAT: {"type"}}[kind]
-    optional = {"equal", "dates", "till_display", "format", "value_types"}
+    optional = {"equal", "dates", "till_display", "format", "value_types", "live_status"}
     optional |= {"namespace"} if kind == "mso_mdoc" else {"type_values"} if kind == jwtvc.FORMAT else set()
     fields = _fields(where, value, {"claims", "issuers", "max_status_age"} | asked, optional)
     if kind == "dc+sd-jwt":
@@ -938,8 +942,12 @@ def _query(
     typed = _value_types(f"{where}.value_types", fields.get("value_types", {}), kind, namespace)
     if any(path not in claims for path, _ in typed):
         raise PartiesError(f"{where}.value_types names claims the query does not ask for")
+    live = fields.get("live_status", False)
+    if not isinstance(live, bool):
+        raise PartiesError(f"{where}.live_status must be true or false")
     return Query(
-        query_id, vct, claims, equal, dates, tuple(accepted), max_status_age, shown, kind, namespace, typed, type_values
+        query_id, vct, claims, equal, dates, tuple(accepted), max_status_age, shown, kind, namespace, typed, type_values,
+        live,
     )
 
 
